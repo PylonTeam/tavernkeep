@@ -146,6 +146,7 @@ type CompletedMatch struct {
 	Recorded         time.Time `json:"recorded" binding:"required"`
 	OfficialIdentity string    `json:"officialIdentity" binding:"required"`
 	ReplayUrl        *string   `json:"replayUrl,omitempty"`
+	LogURL           *string   `json:"logUrl,omitempty"`
 
 	Match
 }
@@ -153,7 +154,7 @@ type CompletedMatch struct {
 func scanMatch(rows *sql.Rows, m *CompletedMatch) error {
 	var start, end, recorded int64
 
-	if err := rows.Scan(&m.ID, &start, &end, &m.GameMode, &recorded, &m.ReplayUrl, &m.OfficialIdentity, &m.Boss); err != nil {
+	if err := rows.Scan(&m.ID, &start, &end, &m.GameMode, &recorded, &m.ReplayUrl, &m.OfficialIdentity, &m.Boss, &m.LogURL); err != nil {
 		return fmt.Errorf("%w: %w", ErrDatabase, err)
 	}
 

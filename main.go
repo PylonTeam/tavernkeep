@@ -232,7 +232,7 @@ func main() {
 				HTTPHeaders: &sentry.HeaderCollectionConfig{
 					Request: &sentry.KeyValueCollectionBehavior{
 						Mode:  sentry.CollectionDenyList,
-						Terms: []string{"Ticket", "Official-Identity-Subject", "Official-Identity-Fingerprint"},
+						Terms: []string{"Authorization", "Ticket", "Official-Identity-Subject", "Official-Identity-Fingerprint"},
 					},
 				},
 			},
@@ -254,6 +254,7 @@ func main() {
 
 	r.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
 	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
+	r.PUT("/match-logs/v1/:id", officialAuthHandler, matchLogUploadHandler)
 
 	r.GET("/accolades/:v", requireVersionHandler, getAccoladesHandler)
 
