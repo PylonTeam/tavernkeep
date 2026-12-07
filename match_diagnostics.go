@@ -26,6 +26,7 @@ const (
 )
 
 type matchDiagnosticsSummary struct {
+	Timeline *matchDiagnosticsTimeline         `json:"timeline,omitempty"`
 	Server   *matchServerDiagnostics           `json:"server,omitempty"`
 	Players  map[uint64]matchPlayerDiagnostics `json:"players,omitempty"`
 	Hardware map[uint64]matchPlayerHardware    `json:"hardware,omitempty"`
@@ -58,6 +59,7 @@ func canonicalMatchDiagnostics(data []byte, inRoster func(uint64) bool) []byte {
 	}
 
 	var input struct {
+		Timeline json.RawMessage            `json:"timeline"`
 		Server   json.RawMessage            `json:"server"`
 		Players  map[string]json.RawMessage `json:"players"`
 		Hardware map[string]json.RawMessage `json:"hardware"`
@@ -76,7 +78,19 @@ func canonicalMatchDiagnostics(data []byte, inRoster func(uint64) bool) []byte {
 			summary.Server = &server
 		}
 	}
-	if summary.Server == nil && len(summary.Players) == 0 && len(summary.Hardware) == 0 {
+	if input.Timeline != nil {
+		summary.Timeline = readMatchDiagnosticsTimeline(input.Timeline, inRoster)
+	}
+	canonical := marshalMatchDiagnostics(summary)
+	if canonical == nil && summary.Timeline != nil {
+		summary.Timeline = nil
+		return marshalMatchDiagnostics(summary)
+	}
+	return canonical
+}
+
+func marshalMatchDiagnostics(summary matchDiagnosticsSummary) []byte {
+	if summary.Server == nil && len(summary.Players) == 0 && len(summary.Hardware) == 0 && summary.Timeline == nil {
 		return nil
 	}
 	canonical, err := json.Marshal(summary)

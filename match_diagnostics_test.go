@@ -122,9 +122,10 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	if rec := post("v1", diagnosticsFixtureSummary, false); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized submission status = %d", rec.Code)
 	}
+	timelineSummary := strings.TrimSuffix(diagnosticsFixtureSummary, "}") + `,"timeline":` + diagnosticsFixtureTimeline + "}"
 	var postedIDs []int64
 	for _, version := range []string{"v1", "v2"} {
-		rec := post(version, diagnosticsFixtureSummary, true)
+		rec := post(version, timelineSummary, true)
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("%s POST status = %d, body = %s", version, rec.Code, rec.Body.String())
 		}
@@ -147,8 +148,9 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 			t.Fatalf("diagnostics GET status = %d, headers = %v", get.Code, get.Header())
 		}
 		assertDiagnosticsFixtureSummary(t, get.Body.String())
-		if len(diagnosticsMetricFromDB(t, conn, reply.ID)) == 0 {
-			t.Fatal("successful POST did not persist diagnostics")
+		assertDiagnosticsFixtureTimeline(t, get.Body.Bytes())
+		if stored := diagnosticsMetricFromDB(t, conn, reply.ID); stored != get.Body.String() {
+			t.Fatal("the public response differs from the canonical diagnostics stored with the match")
 		}
 	}
 	if replayUploads.Load() != 1 {
@@ -170,12 +172,23 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	}
 
 	arenasTestExec(t, conn, "UPDATE match_metric SET value = ? WHERE match_id = ? AND key = ?",
+		timelineSummary, postedIDs[0], matchDiagnosticsMetric)
+	unfiltered := read(fmt.Sprintf("?diagnosticsFor=%d", postedIDs[0]))
+	if unfiltered.Code != http.StatusOK {
+		t.Fatalf("stored timeline lookup got %d", unfiltered.Code)
+	}
+	assertDiagnosticsFixtureTimeline(t, unfiltered.Body.Bytes())
+
+	arenasTestExec(t, conn, "UPDATE match_metric SET value = ? WHERE match_id = ? AND key = ?",
 		diagnosticsFixtureSummary, postedIDs[0], matchDiagnosticsMetric)
 	legacy := read(fmt.Sprintf("?diagnosticsFor=%d", postedIDs[0]))
 	if legacy.Code != http.StatusOK {
 		t.Fatalf("legacy lookup got %d", legacy.Code)
 	}
 	assertDiagnosticsFixtureSummary(t, legacy.Body.String())
+	if strings.Contains(legacy.Body.String(), `"timeline"`) {
+		t.Fatal("legacy diagnostics returned an empty timeline")
+	}
 
 	for _, query := range []string{
 		"?diagnosticsFor", "?diagnosticsFor=", "?diagnosticsFor=%ZZ", "?diagnosticsFor=0", "?diagnosticsFor=-1",
