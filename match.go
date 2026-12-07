@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -61,11 +62,17 @@ type Match struct {
 
 	// Arenas
 	Boss *int16 `json:"boss,omitempty"`
+
+	diagnostics []byte
 }
 
 func (m *Match) UnmarshalJSON(b []byte) error {
-	type aux Match
-	if err := json.Unmarshal(b, (*aux)(m)); err != nil {
+	type matchFields Match
+	body := struct {
+		*matchFields
+		Diagnostics json.RawMessage `json:"diagnostics"`
+	}{matchFields: (*matchFields)(m)}
+	if err := json.Unmarshal(b, &body); err != nil {
 		return fmt.Errorf("%w: %w", ErrMalformedMatch, err)
 	}
 
@@ -127,6 +134,10 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 		}
 	}
 
+	m.diagnostics = canonicalMatchDiagnostics(body.Diagnostics, func(id uint64) bool {
+		_, ok := m.Players[id]
+		return ok
+	})
 	return nil
 }
 
@@ -301,6 +312,10 @@ func getMatchHandler(c *gin.Context) {
 		return
 	}
 
+	if serveMatchDiagnosticsQuery(c) {
+		return
+	}
+
 	type requestQuery struct {
 		ID       *uint64 `form:"id"`
 		GameMode *string `form:"gameMode"`
@@ -444,6 +459,10 @@ func getMatchHandler(c *gin.Context) {
 }
 
 func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (CompletedMatch, error) {
+	if _, reserved := m.Metrics[matchDiagnosticsMetric]; reserved {
+		m.Metrics = maps.Clone(m.Metrics)
+		delete(m.Metrics, matchDiagnosticsMetric)
+	}
 	mRes := CompletedMatch{Match: m, OfficialIdentity: official.Subject}
 
 	// FIXME: MORE CONTEXT!!
@@ -503,6 +522,11 @@ func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (Complet
 		}
 	}
 
+	if len(m.diagnostics) != 0 {
+		if _, err := txExecInsertMatchMetricStmt.Exec(mRes.ID, matchDiagnosticsMetric, string(m.diagnostics)); err != nil {
+			return CompletedMatch{}, fmt.Errorf("%w: insert match diagnostics: %w", ErrDatabase, err)
+		}
+	}
 	for key, value := range m.Metrics {
 		if _, err := txExecInsertMatchMetricStmt.Exec(mRes.ID, key, value); err != nil {
 			return CompletedMatch{}, fmt.Errorf("%w: %w", ErrDatabase, err)
