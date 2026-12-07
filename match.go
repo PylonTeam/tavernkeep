@@ -184,9 +184,13 @@ func queryMatch(ctx *queryMatchContext, m *CompletedMatch) error {
 	for playerRows.Next() {
 		var id uint64
 		var player Player
+		var assists *uint32
 
-		if err := playerRows.Scan(&id, &player.Name, &player.Team, &player.Reward, &player.Kills, &player.Deaths, &player.Winner, &player.BossDamage); err != nil {
+		if err := playerRows.Scan(&id, &player.Name, &player.Team, &player.Reward, &player.Kills, &player.Deaths, &player.Winner, &player.BossDamage, &assists); err != nil {
 			return fmt.Errorf("%w: %w", ErrDatabase, err)
+		}
+		if assists != nil {
+			player.Stats = map[string]uint32{"assists": *assists}
 		}
 
 		playerRoundRows, err := ctx.txQueryMatchPlayerRoundStmt.Query(m.ID, id)

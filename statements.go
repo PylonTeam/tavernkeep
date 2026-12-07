@@ -305,7 +305,13 @@ WHERE prototype = ?
 		return err
 	}
 
-	if queryMatchPlayerStmt, err = db.Prepare("SELECT id, name, team, reward, kills, deaths, winner, boss_damage FROM match_player WHERE match_id = ?"); err != nil {
+	if queryMatchPlayerStmt, err = db.Prepare(`
+		SELECT player.id, player.name, player.team, player.reward, player.kills,
+			player.deaths, player.winner, player.boss_damage, assists.value
+		FROM match_player AS player
+		LEFT JOIN match_player_stat AS assists
+			ON assists.match_id = player.match_id AND assists.id = player.id AND assists."key" = 'assists'
+		WHERE player.match_id = ?`); err != nil {
 		return err
 	}
 
