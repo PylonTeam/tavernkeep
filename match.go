@@ -79,8 +79,9 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 	isPvpa := m.GameMode == "pvpa"
 	isArenas := m.GameMode == "arenas"
 	isCtg := m.GameMode == "ctg"
+	isDuels := m.GameMode == "duels"
 
-	if !isPvpa && !isArenas && !isCtg {
+	if !isPvpa && !isArenas && !isCtg && !isDuels {
 		return fmt.Errorf("%w: %w: %s", ErrMalformedMatch, ErrUnsupportedGameMode, m.GameMode)
 	}
 
@@ -111,6 +112,14 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("%w: cannot provide player boss damage for this game mode", ErrMalformedMatch)
 		}
 
+		if isDuels {
+			_, hasBossDamageStat := p.Stats["boss_damage_dealt"]
+			_, hasBossDamageItemStat := p.ItemStats["boss_damage_dealt"]
+			if hasBossDamageStat || hasBossDamageItemStat {
+				return fmt.Errorf("%w: cannot provide boss damage stats for Duels", ErrMalformedMatch)
+			}
+		}
+
 		if !isCtg && p.GemCaptures != nil {
 			return fmt.Errorf("%w: cannot provide player gem captures for this game mode", ErrMalformedMatch)
 		}
@@ -127,6 +136,10 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 
 		if !isArenas && !isPvpa && t.BossDamage != nil {
 			return fmt.Errorf("%w: cannot provide team boss damage for this game mode", ErrMalformedMatch)
+		}
+
+		if isDuels && t.Bosses != nil {
+			return fmt.Errorf("%w: cannot provide team bosses for Duels", ErrMalformedMatch)
 		}
 
 		if !isCtg && t.GemCaptures != nil {
@@ -672,6 +685,8 @@ func recordMatchHandler(c *gin.Context) {
 			fileGameMode = "CTG"
 		case "arenas":
 			fileGameMode = "Arenas"
+		case "duels":
+			fileGameMode = "Duels"
 		default:
 			c.Error(fmt.Errorf("%w: using provided game mode for replay file name (%s)", ErrUnsupportedGameMode, mRes.GameMode))
 			fileGameMode = mRes.GameMode
