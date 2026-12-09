@@ -45,7 +45,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	var rejectReplay atomic.Bool
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
-		if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/fixture-replays/replay/TPVPA ") ||
+		if r.Method != http.MethodPut || !strings.HasPrefix(r.URL.Path, "/fixture-replays/replay/TPVPA-") ||
 			err != nil || string(body) != fixtureReplay {
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -141,6 +141,9 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.ID <= 0 ||
 			(version == "v2") != (reply.ReplayURL != nil) {
 			t.Fatalf("%s response lacks match/replay fields: %s (%v)", version, postResponse, err)
+		}
+		if reply.ReplayURL != nil && *reply.ReplayURL != fmt.Sprintf("https://example.invalid/replay/TPVPA-%d.reese", reply.ID) {
+			t.Fatalf("unexpected replay URL: %s", *reply.ReplayURL)
 		}
 		postedIDs = append(postedIDs, reply.ID)
 		get := read(fmt.Sprintf("?diagnosticsFor=%d", reply.ID))

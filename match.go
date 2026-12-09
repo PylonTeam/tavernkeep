@@ -588,6 +588,21 @@ func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (Complet
 	return mRes, nil
 }
 
+func matchAttachmentStem(gameMode string, matchID int64) string {
+	prefix := "Match"
+	switch gameMode {
+	case "pvpa":
+		prefix = "TPVPA"
+	case "arenas":
+		prefix = "Arenas"
+	case "ctg":
+		prefix = "CTG"
+	case "duels":
+		prefix = "Duels"
+	}
+	return fmt.Sprintf("%s-%d", prefix, matchID)
+}
+
 func recordMatchHandler(c *gin.Context) {
 	officialAny, hasOfficial := c.Get("official")
 	if !hasOfficial {
@@ -677,23 +692,7 @@ func recordMatchHandler(c *gin.Context) {
 		}
 		defer replay.Close()
 
-		var fileGameMode string
-		switch mRes.GameMode {
-		case "pvpa":
-			fileGameMode = "TPVPA"
-		case "ctg":
-			fileGameMode = "CTG"
-		case "arenas":
-			fileGameMode = "Arenas"
-		case "duels":
-			fileGameMode = "Duels"
-		default:
-			c.Error(fmt.Errorf("%w: using provided game mode for replay file name (%s)", ErrUnsupportedGameMode, mRes.GameMode))
-			fileGameMode = mRes.GameMode
-		}
-
-		fileName := fmt.Sprintf("%s %d.reese", fileGameMode, mRes.ID)
-		fileKey := fmt.Sprintf("replay/%s", fileName)
+		fileKey := "replay/" + matchAttachmentStem(mRes.GameMode, mRes.ID) + ".reese"
 
 		// FIXME: nil context? BAD!!!
 		_, err = s3Client.PutObject(context.TODO(), &s3.PutObjectInput{

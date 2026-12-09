@@ -64,7 +64,7 @@ CREATE TABLE IF NOT EXISTS match (
 	CONSTRAINT start_end_unity_check CHECK (start <= end)
 );
 
-CREATE TABLE IF NOT EXISTS match_log (
+CREATE TABLE IF NOT EXISTS match_log_v2 (
 	match_id INTEGER NOT NULL PRIMARY KEY REFERENCES match(id),
 	sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
 	byte_size INTEGER NOT NULL CHECK (byte_size > 0),
@@ -307,8 +307,8 @@ WHERE prototype = ?
 	}
 
 	if queryMatchStmt, err = db.Prepare(`SELECT match.id, match.start, match.end, match.game_mode, match.recorded,
-		match.replay_url, match.official_identity_subject, match.boss, match_log.log_url
-		FROM match LEFT JOIN match_log ON match_log.match_id = match.id
+		match.replay_url, match.official_identity_subject, match.boss, match_log_v2.log_url
+		FROM match LEFT JOIN match_log_v2 ON match_log_v2.match_id = match.id
 		WHERE (match.id = ?1 OR ?1 IS NULL) AND (match.game_mode = ?2 OR ?2 IS NULL)`); err != nil {
 		return err
 	}

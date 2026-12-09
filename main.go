@@ -254,7 +254,7 @@ func main() {
 
 	r.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
 	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
-	r.PUT("/match-logs/v1/:id", officialAuthHandler, matchLogUploadHandler)
+	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 
 	r.GET("/accolades/:v", requireVersionHandler, getAccoladesHandler)
 

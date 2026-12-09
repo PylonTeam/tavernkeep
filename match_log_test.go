@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,41 +17,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const fixturePublicMatchLog = publicMatchLogHeader + "[00:00:00] Match started\n" +
-	"[00:00:10] Player joined\n[00:00:14] Boss defeated\n[00:00:20] World save started\n[00:01:00] Match ended\n"
-
-func TestPublicMatchLogFormat(t *testing.T) {
-	tests := []struct {
-		name     string
-		content  string
-		duration int64
-		valid    bool
-	}{
-		{"safe event list", fixturePublicMatchLog, 60, true},
-		{"duration rounding", fixturePublicMatchLog, 58, true},
-		{"late boundary", fixturePublicMatchLog, 44, false},
-		{"wrong match duration", fixturePublicMatchLog, 120, false},
-		{"single second", publicMatchLogHeader + "[00:00:00] Match started\n[00:00:01] Match ended\n", 1, true},
-		{"spaces after event", strings.Replace(fixturePublicMatchLog, "Player joined", "Player joined ", 1), 60, false},
-		{"chat not allowed", strings.Replace(fixturePublicMatchLog, "Player joined", "Private message: hello", 1), 60, false},
-		{"address not allowed", strings.Replace(fixturePublicMatchLog, "Player joined", "Player joined from 192.0.2.1", 1), 60, false},
-		{"extra marker", strings.Replace(fixturePublicMatchLog, "Player joined", "Match started", 1), 60, false},
-		{"event after end", fixturePublicMatchLog + "[00:01:00] Server warning\n", 60, false},
-		{"invalid clock", strings.Replace(fixturePublicMatchLog, "00:00:10", "00:00:61", 1), 60, false},
-		{"nonmonotonic", strings.Replace(fixturePublicMatchLog, "00:00:10", "00:00:15", 1), 60, false},
-		{"CRLF", strings.ReplaceAll(fixturePublicMatchLog, "\n", "\r\n"), 60, false},
-		{"extra newline", fixturePublicMatchLog + "\n", 60, false},
-		{"no end marker", strings.Replace(fixturePublicMatchLog, "Match ended", "Server warning", 1), 60, false},
-		{"wrong header", strings.TrimPrefix(fixturePublicMatchLog, publicMatchLogHeader), 60, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := validPublicMatchLog(tt.content, tt.duration); got != tt.valid {
-				t.Errorf("validPublicMatchLog() = %v, want %v", got, tt.valid)
-			}
-		})
-	}
-}
+const fixtureOriginalMatchLog = "\uFEFF[22:52:30.000] [Main Thread/INFO] [PvPAdventure]: Match stage is now Playing\r\n" +
+	"[22:52:45.000] [Main Thread/DEBUG] [Network]: Associated 192.0.2.1:7777 with Björn\r\n" +
+	"[22:53:00.000] [Main Thread/INFO] [StatusText]: Saving world data\r\n" +
+	"\tat Example.Save() in C:\\Fixture\\世界\\Save.cs:line 42\r\n" +
+	"[22:53:30.000] [Main Thread/INFO] [PvPAdventure]: Match stage is now Completed"
 
 func TestOfficialPublicMatchLogPublication(t *testing.T) {
 	conn := arenasTestDB(t)
@@ -62,14 +34,15 @@ func TestOfficialPublicMatchLogPublication(t *testing.T) {
 
 	var calls atomic.Int32
 	var available atomic.Bool
+	var objectBytes atomic.Pointer[[]byte]
 	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		content, err := io.ReadAll(r.Body)
-		if r.Method != http.MethodPut || r.URL.Path != "/fixture-bucket/match-logs/377.log" ||
+		if r.Method != http.MethodPut || r.URL.Path != "/fixture-bucket/match-logs/v2/377.log" ||
 			r.Header.Get("X-Amz-Acl") != "public-read" ||
 			r.Header.Get("Content-Type") != "text/plain; charset=utf-8" ||
-			r.Header.Get("Content-Disposition") != `attachment; filename="match-377.log"` ||
-			err != nil || string(content) != fixturePublicMatchLog {
+			r.Header.Get("Content-Disposition") != `attachment; filename="TPVPA-377-ServerLog.log"` ||
+			err != nil || string(content) != fixtureOriginalMatchLog {
 			t.Errorf("unexpected public log request (read error %v): %s %s", err, r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusBadRequest)
 			return
@@ -78,6 +51,7 @@ func TestOfficialPublicMatchLogPublication(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		objectBytes.Store(&content)
 		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(storage.Close)
@@ -93,11 +67,11 @@ func TestOfficialPublicMatchLogPublication(t *testing.T) {
 	s3ReplayBucket, s3Endpoint = "fixture-bucket", "example.invalid"
 
 	router := gin.New()
-	router.PUT("/match-logs/v1/:id", officialAuthHandler, matchLogUploadHandler)
+	router.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 	router.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
 	put := func(path, token, contentType, content string, unknownLength bool) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPut, "/match-logs/v1/"+path, strings.NewReader(content))
+		req := httptest.NewRequest(http.MethodPut, "/match-logs/v2/"+path, strings.NewReader(content))
 		if unknownLength {
 			req.ContentLength = -1
 		}
@@ -155,12 +129,14 @@ func TestOfficialPublicMatchLogPublication(t *testing.T) {
 
 	const contentType = "text/plain; charset=utf-8"
 	expectList("?gameMode=pvpa", "")
-	expectStatus(put("377", "", contentType, fixturePublicMatchLog, false), http.StatusUnauthorized)
-	expectStatus(put("377", "other-key", contentType, fixturePublicMatchLog, false), http.StatusForbidden)
-	expectStatus(put("0377", "host-key", contentType, fixturePublicMatchLog, false), http.StatusBadRequest)
-	expectStatus(put("999", "host-key", contentType, fixturePublicMatchLog, false), http.StatusNotFound)
-	expectStatus(put("377", "host-key", "application/json", fixturePublicMatchLog, false), http.StatusUnsupportedMediaType)
-	expectStatus(put("377", "host-key", contentType, fixturePublicMatchLog+"extra secret\n", false), http.StatusBadRequest)
+	expectStatus(put("377", "", contentType, fixtureOriginalMatchLog, false), http.StatusUnauthorized)
+	expectStatus(put("377", "other-key", contentType, fixtureOriginalMatchLog, false), http.StatusForbidden)
+	expectStatus(put("0377", "host-key", contentType, fixtureOriginalMatchLog, false), http.StatusBadRequest)
+	expectStatus(put("999", "host-key", contentType, fixtureOriginalMatchLog, false), http.StatusNotFound)
+	expectStatus(put("377", "host-key", "application/json", fixtureOriginalMatchLog, false), http.StatusUnsupportedMediaType)
+	expectStatus(put("377", "host-key", contentType, "# PvP Hub public match log v1\n[00:00:00] Match started\n[00:01:00] Match ended\n", false), http.StatusBadRequest)
+	expectStatus(put("377", "host-key", contentType, "", false), http.StatusBadRequest)
+	expectStatus(put("377", "host-key", contentType, fixtureOriginalMatchLog+"\xff", false), http.StatusBadRequest)
 	largeBody := strings.Repeat("x", maxPublicMatchLogBytes+1)
 	expectStatus(put("377", "host-key", contentType, largeBody, false), http.StatusRequestEntityTooLarge)
 	expectStatus(put("377", "host-key", contentType, largeBody, true), http.StatusRequestEntityTooLarge)
@@ -168,22 +144,34 @@ func TestOfficialPublicMatchLogPublication(t *testing.T) {
 		t.Fatal("invalid uploads reached storage")
 	}
 
-	expectStatus(put("377", "host-key", contentType, fixturePublicMatchLog, false), http.StatusServiceUnavailable)
+	expectStatus(put("377", "host-key", contentType, fixtureOriginalMatchLog, false), http.StatusServiceUnavailable)
 	expectList("?gameMode=pvpa", "")
-	changed := strings.Replace(fixturePublicMatchLog, "Player joined", "Player left", 1)
+	changed := strings.Replace(fixtureOriginalMatchLog, "Saving world data", "Loading world data", 1)
 	expectStatus(put("377", "host-key", contentType, changed, false), http.StatusConflict)
 	available.Store(true)
-	rec := put("377", "host-key", contentType, fixturePublicMatchLog, false)
+	rec := put("377", "host-key", contentType, fixtureOriginalMatchLog, false)
 	expectStatus(rec, http.StatusCreated)
-	const expectedURL = "https://example.invalid/match-logs/377.log"
+	const expectedURL = "https://example.invalid/match-logs/v2/377.log"
 	var receipt publicMatchLogReceipt
 	if err := json.Unmarshal(rec.Body.Bytes(), &receipt); err != nil || receipt.LogURL != expectedURL {
 		t.Fatalf("published URL = %q, err = %v", receipt.LogURL, err)
 	}
 	expectList("?gameMode=pvpa", expectedURL)
 	expectList("?id=76561198000000011", expectedURL)
-	expectStatus(put("377", "host-key", contentType, fixturePublicMatchLog, false), http.StatusOK)
+	expectStatus(put("377", "host-key", contentType, fixtureOriginalMatchLog, false), http.StatusOK)
 	expectStatus(put("377", "host-key", contentType, changed, false), http.StatusConflict)
+	published := objectBytes.Load()
+	if published == nil {
+		t.Fatal("original log was not stored")
+	}
+	var digest string
+	var size int
+	if err := conn.QueryRow("SELECT sha256, byte_size FROM match_log_v2 WHERE match_id = 377").Scan(&digest, &size); err != nil {
+		t.Fatal(err)
+	}
+	if digest != fmt.Sprintf("%x", sha256.Sum256(*published)) || size != len(*published) {
+		t.Error("stored receipt describes different bytes from the public object")
+	}
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("storage calls = %d, want one failed publication and one successful retry", got)
 	}
