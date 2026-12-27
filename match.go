@@ -605,5 +605,6 @@ func recordMatchHandler(c *gin.Context) {
 		return
 	}
 
+	invalidateStatsSummary()
 	c.JSON(http.StatusCreated, mRes)
 }

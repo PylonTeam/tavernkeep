@@ -66,7 +66,13 @@ func TestOfficialDuelsMatchModeIsolation(t *testing.T) {
 	}
 	postMatch("duels", 2, true, "", false, http.StatusUnauthorized)
 	postMatch("duels", 2, true, `,"boss":4`, true, http.StatusBadRequest)
+	if modes, _, err := statsSummary(t.Context()); err != nil || modes["duels"].Matches != 0 {
+		t.Fatalf("unexpected summary before upload: %v, %v", modes, err)
+	}
 	postMatch("duels", 2, true, "", true, http.StatusCreated)
+	if modes, _, err := statsSummary(t.Context()); err != nil || modes["duels"] != (modeCounts{1, 1}) {
+		t.Fatalf("summary stale after upload: %v, %v", modes, err)
+	}
 	if got := arenasTestProgress(t, conn); len(got) != 0 {
 		t.Errorf("Duels match advanced achievements from other modes: %v", got)
 	}

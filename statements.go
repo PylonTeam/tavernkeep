@@ -246,6 +246,7 @@ var (
 	queryMatchAggregatePlayerStatStmt       *sql.Stmt
 	queryMatchAggregatePlayerItemStatStmt   *sql.Stmt
 	queryMatchAggregatePlayerTeamPointsStmt *sql.Stmt
+	queryStatsSummaryStmt                   *sql.Stmt
 	queryOfficialStmt                       *sql.Stmt
 
 	execMoveLegacyGemsStmt *sql.Stmt
@@ -425,6 +426,13 @@ WHERE prototype = ?
 		return err
 	}
 
+	// Count the same matches and distinct Steam IDs as the two public lists.
+	if queryStatsSummaryStmt, err = db.Prepare(`SELECT m.game_mode, COUNT(DISTINCT m.id), COUNT(DISTINCT p.id)
+		FROM match AS m LEFT JOIN match_player AS p ON p.match_id = m.id
+		GROUP BY m.game_mode`); err != nil {
+		return err
+	}
+
 	if queryMatchAggregatePlayerStmt, err = db.Prepare("SELECT match_player.id, name, SUM(kills), SUM(deaths), SUM(winner), COUNT() FROM match_player JOIN match ON match_player.match_id = match.id WHERE (match.game_mode = ?1 OR ?1 IS NULL) GROUP BY match_player.id ORDER BY SUM(winner) DESC, SUM(kills) DESC, MAX(match.start)"); err != nil {
 		return err
 	}
@@ -462,10 +470,12 @@ WHERE prototype = ?
 }
 
 func closeStatements() {
+	invalidateStatsSummary()
 	queryMatchAggregatePlayerTeamPointsStmt.Close()
 	queryMatchAggregatePlayerItemStatStmt.Close()
 	queryMatchAggregatePlayerStatStmt.Close()
 	queryMatchAggregatePlayerStmt.Close()
+	queryStatsSummaryStmt.Close()
 	execAchievementClaimStmt.Close()
 	execAchievementProgressStmt.Close()
 	queryAchievementStmt.Close()

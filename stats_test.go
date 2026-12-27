@@ -1,9 +1,74 @@
 package main
 
 import (
+	"encoding/json"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestPublicStatsMatchTheRecordedLists(t *testing.T) {
+	conn := arenasTestDB(t)
+	router := gin.New()
+	router.GET("/stats/:v/summary", corsPublic, requireVersionHandler, statsSummaryHandler)
+	router.GET("/leaderboard/:v", corsPublic, requireVersionHandler, calcLeaderboardHandler)
+	router.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
+	read := func(path string, target any) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != http.StatusOK || w.Header().Get("Access-Control-Allow-Origin") != "https://emyhrberg.github.io" {
+			t.Fatalf("GET %s: %d %v %s", path, w.Code, w.Header(), w.Body)
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var summary struct {
+		Modes map[string]modeCounts `json:"modes"`
+	}
+	read("/stats/v1/summary", &summary)
+	if !maps.Equal(summary.Modes, map[string]modeCounts{"pvpa": {}, "arenas": {}, "ctg": {}, "duels": {}}) {
+		t.Fatalf("expected all tracked modes with zero totals: %v", summary.Modes)
+	}
+
+	// Repeated players can use different names. Multiple players can use the
+	// same name. Neither should affect the distinct Steam ID counts.
+	arenasTestExec(t, conn, `INSERT INTO match(id, start, end, game_mode, official_identity_subject, official_identity_fingerprint)
+		VALUES (1,1,2,'pvpa','a','b'), (2,3,4,'pvpa','a','b'), (3,5,6,'arenas','a','b'), (4,7,8,'ctg','a','b');
+		INSERT INTO match_player(match_id, id, name, team, kills, deaths, winner) VALUES
+		(1,11,'Bob',1,5,0,1), (1,22,'Bob',2,0,5,0), (2,11,'Changed',1,3,1,1),
+		(3,22,'Bob',1,1,0,1), (4,33,'Gem',1,1,0,1), (99,44,'Orphan',1,1,0,1);`)
+	read("/stats/v1/summary", &summary)
+	if summary.Modes["pvpa"].Matches != 0 {
+		t.Fatal("second request reloaded a fresh summary")
+	}
+	invalidateStatsSummary()
+	read("/stats/v1/summary", &summary)
+	want := map[string]modeCounts{"pvpa": {2, 2}, "arenas": {1, 1}, "ctg": {1, 1}, "duels": {}}
+	if !maps.Equal(summary.Modes, want) {
+		t.Fatalf("got %v, want %v", summary.Modes, want)
+	}
+
+	for mode, counts := range want {
+		var players []LeaderboardEntry
+		read("/leaderboard/v1?gameMode="+mode, &players)
+		var matches []struct{ Players map[uint64]Player }
+		read("/match/v1?gameMode="+mode, &matches)
+		if int64(len(players)) != counts.Players || int64(len(matches)) != counts.Matches {
+			t.Errorf("summary mismatch for %s", mode)
+		}
+	}
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stats/v2/summary", nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unsupported version returned %d", w.Code)
+	}
+}
 
 func TestFilteredHistoryPreservesOpponentsAndRounds(t *testing.T) {
 	conn := arenasTestDB(t)
