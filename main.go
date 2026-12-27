@@ -43,6 +43,7 @@ var ErrNoProfile = errors.New("no profile")
 
 var (
 	steamApiKey    string
+	steamAvatars   *avatarCache
 	db             *sql.DB
 	s3Client       *s3.Client
 	s3ReplayBucket string
@@ -212,6 +213,18 @@ func main() {
 		log.Fatalln(fmt.Errorf("failed to prepare statements: %w", err))
 	}
 	defer closeStatements()
+
+	// Reuse the server's Steam key by default. An explicit empty override
+	// disables public avatars independently of game authentication.
+	avatarKey, configured := os.LookupEnv("TAVERNKEEP_STEAM_AVATAR_KEY")
+	if !configured {
+		avatarKey = steamApiKey
+	}
+	if steamAvatars = newAvatarCache(avatarKey); steamAvatars != nil {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go steamAvatars.run(ctx, db)
+	}
 
 	if execMoveLegacyGemsStmt != nil && deleteLegacyGemsStmt != nil {
 		log.Println("legacy gem table exists -- those count will be actualized to profiles upon character upsert")

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -55,19 +56,51 @@ func TestPublicStatsMatchTheRecordedLists(t *testing.T) {
 		t.Fatalf("got %v, want %v", summary.Modes, want)
 	}
 
+	old := steamAvatars
+	steamAvatars = newAvatarCache("test")
+	t.Cleanup(func() { steamAvatars = old })
+	const avatar = "https://avatars.steamstatic.com/22_medium.jpg"
+	steamAvatars.entries[22] = avatarEntry{avatar, time.Now().Add(time.Hour)}
+	checkAvatar := func(id uint64, got string) {
+		t.Helper()
+		if (id == 22 && got != avatar) || (id != 22 && got != "") {
+			t.Errorf("unexpected avatar %q for player %d", got, id)
+		}
+	}
 	for mode, counts := range want {
 		var players []LeaderboardEntry
 		read("/leaderboard/v1?gameMode="+mode, &players)
+		// Read wire JSON directly. Match.UnmarshalJSON deliberately discards
+		// avatar URLs submitted by official hosts.
 		var matches []struct{ Players map[uint64]Player }
 		read("/match/v1?gameMode="+mode, &matches)
 		if int64(len(players)) != counts.Players || int64(len(matches)) != counts.Matches {
 			t.Errorf("summary mismatch for %s", mode)
+		}
+		for _, player := range players {
+			checkAvatar(player.ID, player.AvatarURL)
+		}
+		for _, match := range matches {
+			for id, player := range match.Players {
+				checkAvatar(id, player.AvatarURL)
+			}
 		}
 	}
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/stats/v2/summary", nil))
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("unsupported version returned %d", w.Code)
+	}
+}
+
+func TestMatchIgnoresSubmittedAvatar(t *testing.T) {
+	body := fmt.Sprintf(`{"gameMode":"duels","players":{"%d":{"avatarUrl":"https://example.com/image"}},"teams":[null,{}]}`, arenasTestPlayer)
+	var m Match
+	if err := json.Unmarshal([]byte(body), &m); err != nil {
+		t.Fatal(err)
+	}
+	if m.Players[arenasTestPlayer].AvatarURL != "" {
+		t.Fatal("match accepted an externally supplied avatar")
 	}
 }
 
