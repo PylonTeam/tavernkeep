@@ -277,6 +277,8 @@ func main() {
 
 	r.GET("/leaderboard/:v", corsPublic, requireVersionHandler, calcLeaderboardHandler)
 	r.GET("/stats/:v/summary", corsPublic, requireVersionHandler, statsSummaryHandler)
+	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
+	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.handle)
 
 	if err := r.Run(":8080"); err != nil {
 		log.Fatalln(fmt.Errorf("unable to bind Gin engine to port 8080: %w", err))
