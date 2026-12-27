@@ -192,6 +192,8 @@ CREATE INDEX IF NOT EXISTS idx_achievement_game_mode_id ON achievement(game_mode
 CREATE INDEX IF NOT EXISTS idx_match_game_mode ON match(game_mode);
 CREATE INDEX IF NOT EXISTS idx_match_player_player ON match_player(id, match_id);
 CREATE INDEX IF NOT EXISTS idx_match_player_stat_player ON match_player_stat(id, match_id, key);
+CREATE INDEX IF NOT EXISTS idx_match_player_round_match ON match_player_round(match_id, id, "index");
+CREATE INDEX IF NOT EXISTS idx_match_team_round_match ON match_team_round(match_id, team, "index");
 CREATE INDEX IF NOT EXISTS idx_match_player_item_stat_player ON match_player_item_stat(id, match_id, key, item);
 `
 
@@ -209,15 +211,12 @@ var (
 	execReduceGemsStmt *sql.Stmt
 	execInsertItemStmt *sql.Stmt
 
-	queryMatchStmt                *sql.Stmt
-	queryMatchesStmt              *sql.Stmt
-	queryMatchPlayerStmt          *sql.Stmt
-	queryMatchPlayerStatsStmt     *sql.Stmt
-	queryMatchPlayerItemStatsStmt *sql.Stmt
-	queryMatchTeamStmt            *sql.Stmt
-	queryMatchTeamBossStmt        *sql.Stmt
-	queryMatchPlayerRoundStmt     *sql.Stmt
-	queryMatchTeamRoundStmt       *sql.Stmt
+	queryMatchStmt            *sql.Stmt
+	queryMatchPlayerStmt      *sql.Stmt
+	queryMatchTeamStmt        *sql.Stmt
+	queryMatchTeamBossStmt    *sql.Stmt
+	queryMatchPlayerRoundStmt *sql.Stmt
+	queryMatchTeamRoundStmt   *sql.Stmt
 
 	execInsertMatchStmt               *sql.Stmt
 	execUpdateMatchReplayStmt         *sql.Stmt
@@ -290,8 +289,8 @@ func prepareStatements() error {
 	// Subquery: Set equipped with matching name to 1, and all non-matching 0 (un-equip everything else)
 	if execEquipStmt, err = db.Prepare(`UPDATE item
 SET equipped = CASE
-   WHEN name = ? THEN 1
-   ELSE 0
+		WHEN name = ? THEN 1
+		ELSE 0
 END
 WHERE prototype = ?
  AND owner = ?`); err != nil {
@@ -306,48 +305,43 @@ WHERE prototype = ?
 		return err
 	}
 
-	if queryMatchStmt, err = db.Prepare(`SELECT match.id, match.start, match.end, match.game_mode, match.recorded,
-		match.replay_url, match.official_identity_subject, match.boss, match_log_v2.log_url
-		FROM match LEFT JOIN match_log_v2 ON match_log_v2.match_id = match.id
-		WHERE (match.id = ?1 OR ?1 IS NULL) AND (match.game_mode = ?2 OR ?2 IS NULL)`); err != nil {
+	// Each relation is read once for the same filtered set of matches.
+	// Filtering by player still returns their teammates and opponents.
+	const selected = ` IN (SELECT m.id FROM match m
+		WHERE (?1 IS NULL OR m.game_mode = ?1)
+		AND (?2 IS NULL OR m.id IN (SELECT match_id FROM match_player WHERE id = ?2)))`
+	if queryMatchStmt, err = db.Prepare(`SELECT m.id, m.start, m.end, m.game_mode, m.recorded,
+		m.replay_url, m.official_identity_subject, m.boss, l.log_url
+		FROM match m LEFT JOIN match_log_v2 l ON l.match_id = m.id
+		WHERE m.id` + selected + ` ORDER BY m.id`); err != nil {
 		return err
 	}
 
-	if queryMatchesStmt, err = db.Prepare("SELECT match_id FROM match_player WHERE id = ?"); err != nil {
+	if queryMatchPlayerStmt, err = db.Prepare(`SELECT p.match_id, p.id, p.name, p.team, p.reward,
+			p.kills, p.deaths, p.winner, p.boss_damage, a.value
+		FROM match_player p
+		LEFT JOIN match_player_stat a ON a.match_id = p.match_id AND a.id = p.id AND a.key = 'assists'
+		WHERE p.match_id` + selected); err != nil {
 		return err
 	}
 
-	if queryMatchPlayerStmt, err = db.Prepare(`
-		SELECT player.id, player.name, player.team, player.reward, player.kills,
-			player.deaths, player.winner, player.boss_damage, assists.value
-		FROM match_player AS player
-		LEFT JOIN match_player_stat AS assists
-			ON assists.match_id = player.match_id AND assists.id = player.id AND assists."key" = 'assists'
-		WHERE player.match_id = ?`); err != nil {
+	if queryMatchTeamStmt, err = db.Prepare(`SELECT match_id, team, points, boss_damage
+		FROM match_team WHERE match_id` + selected + ` ORDER BY match_id DESC, team DESC`); err != nil {
 		return err
 	}
 
-	if queryMatchPlayerStatsStmt, err = db.Prepare("SELECT key, value FROM match_player_stat WHERE match_id = ? AND id = ?"); err != nil {
+	if queryMatchTeamBossStmt, err = db.Prepare(`SELECT match_id, team, id FROM match_team_boss
+		WHERE match_id` + selected + ` ORDER BY match_id DESC, team DESC, id DESC`); err != nil {
 		return err
 	}
 
-	if queryMatchPlayerItemStatsStmt, err = db.Prepare("SELECT key, item, value FROM match_player_item_stat WHERE match_id = ? AND id = ?"); err != nil {
+	if queryMatchPlayerRoundStmt, err = db.Prepare(`SELECT match_id, id, "index", gem_captures
+		FROM match_player_round WHERE match_id` + selected + ` ORDER BY match_id DESC, id DESC, "index" DESC`); err != nil {
 		return err
 	}
 
-	if queryMatchTeamStmt, err = db.Prepare("SELECT team, points, boss_damage FROM match_team WHERE match_id = ? ORDER BY team DESC"); err != nil {
-		return err
-	}
-
-	if queryMatchTeamBossStmt, err = db.Prepare("SELECT team, id, first_blood FROM match_team_boss WHERE match_id = ? ORDER BY team DESC"); err != nil {
-		return err
-	}
-
-	if queryMatchPlayerRoundStmt, err = db.Prepare("SELECT \"index\", gem_captures FROM match_player_round WHERE match_id = ? AND id = ? ORDER BY \"index\" DESC"); err != nil {
-		return err
-	}
-
-	if queryMatchTeamRoundStmt, err = db.Prepare("SELECT team, \"index\", gem_captures FROM match_team_round WHERE match_id = ? ORDER BY team DESC, \"index\" DESC"); err != nil {
+	if queryMatchTeamRoundStmt, err = db.Prepare(`SELECT match_id, team, "index", gem_captures
+		FROM match_team_round WHERE match_id` + selected + ` ORDER BY match_id DESC, team DESC, "index" DESC`); err != nil {
 		return err
 	}
 
@@ -492,10 +486,7 @@ func closeStatements() {
 	queryMatchPlayerRoundStmt.Close()
 	queryMatchTeamBossStmt.Close()
 	queryMatchTeamStmt.Close()
-	queryMatchPlayerItemStatsStmt.Close()
-	queryMatchPlayerStatsStmt.Close()
 	queryMatchPlayerStmt.Close()
-	queryMatchesStmt.Close()
 	queryMatchStmt.Close()
 
 	execInsertItemStmt.Close()
@@ -519,4 +510,22 @@ func closeStatements() {
 		deleteLegacyGemsStmt.Close()
 		deleteLegacyGemsStmt = nil
 	}
+}
+
+// scanRows finishes each read before starting another on the transaction's
+// single connection. The transaction carries the HTTP cancellation context.
+func scanRows(tx *sql.Tx, stmt *sql.Stmt, scan func(*sql.Rows) error, args ...any) error {
+	query := tx.Stmt(stmt)
+	defer query.Close()
+	rows, err := query.Query(args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

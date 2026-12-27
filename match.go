@@ -177,153 +177,6 @@ func scanMatch(rows *sql.Rows, m *CompletedMatch) error {
 	return nil
 }
 
-type queryMatchContext struct {
-	txQueryMatchPlayerStmt          *sql.Stmt
-	txQueryMatchPlayerStatsStmt     *sql.Stmt
-	txQueryMatchPlayerItemStatsStmt *sql.Stmt
-	txQueryMatchTeamStmt            *sql.Stmt
-	txQueryMatchTeamBossStmt        *sql.Stmt
-	txQueryMatchPlayerRoundStmt     *sql.Stmt
-	txQueryMatchTeamRoundStmt       *sql.Stmt
-}
-
-func queryMatch(ctx *queryMatchContext, m *CompletedMatch) error {
-	playerRows, err := ctx.txQueryMatchPlayerStmt.Query(m.ID)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrDatabase, err)
-	}
-	defer playerRows.Close()
-
-	m.Players = map[uint64]Player{}
-	for playerRows.Next() {
-		var id uint64
-		var player Player
-		var assists *uint32
-
-		if err := playerRows.Scan(&id, &player.Name, &player.Team, &player.Reward, &player.Kills, &player.Deaths, &player.Winner, &player.BossDamage, &assists); err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-		if assists != nil {
-			player.Stats = map[string]uint32{"assists": *assists}
-		}
-
-		playerRoundRows, err := ctx.txQueryMatchPlayerRoundStmt.Query(m.ID, id)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-		defer playerRoundRows.Close()
-
-		for playerRoundRows.Next() {
-			var i int
-			var gemCaptures uint32
-			if err := playerRoundRows.Scan(&i, &gemCaptures); err != nil {
-				return fmt.Errorf("%w: %w", ErrDatabase, err)
-			}
-
-			// first iteration will have the largest index, because this is in descending order,
-			// so use that to initialize our length.
-			if player.GemCaptures == nil {
-				player.GemCaptures = make([]uint32, i+1)
-			}
-
-			player.GemCaptures[i] = gemCaptures
-		}
-
-		if err := playerRoundRows.Err(); err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-
-		m.Players[id] = player
-	}
-
-	if err := playerRows.Err(); err != nil {
-		return fmt.Errorf("%w: %w", ErrDatabase, err)
-	}
-
-	teamRows, err := ctx.txQueryMatchTeamStmt.Query(m.ID)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrDatabase, err)
-	}
-	defer teamRows.Close()
-
-	for teamRows.Next() {
-		var teamNumber int
-		team := new(Team)
-
-		if err := teamRows.Scan(&teamNumber, &team.Points, &team.BossDamage); err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-
-		// first iteration will have the largest index, because this is in descending order,
-		// so use that to initialize our length.
-		if m.Teams == nil {
-			m.Teams = make([]*Team, teamNumber+1)
-		}
-
-		m.Teams[teamNumber] = team
-	}
-
-	if err := teamRows.Err(); err != nil {
-		return fmt.Errorf("%w: %w", ErrDatabase, err)
-	}
-
-	if m.GameMode == "pvpa" {
-		teamBossRows, err := ctx.txQueryMatchTeamBossStmt.Query(m.ID)
-		if err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-
-		defer teamBossRows.Close()
-		for teamBossRows.Next() {
-			var teamNumber int
-			var id int16
-			// TODO: Make use of first blood for bosses
-			var firstBlood bool
-
-			if err := teamBossRows.Scan(&teamNumber, &id, &firstBlood); err != nil {
-				return fmt.Errorf("%w: %w", ErrDatabase, err)
-			}
-
-			if m.Teams[teamNumber].Bosses == nil {
-				m.Teams[teamNumber].Bosses = []int16{id}
-			} else {
-				m.Teams[teamNumber].Bosses = append(m.Teams[teamNumber].Bosses, id)
-			}
-		}
-
-		if err := teamBossRows.Err(); err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-	}
-
-	teamRoundRows, err := ctx.txQueryMatchTeamRoundStmt.Query(m.ID)
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrDatabase, err)
-	}
-
-	defer teamRoundRows.Close()
-	for teamRoundRows.Next() {
-		var teamNumber, i int
-		var gemCaptures uint32
-
-		if err := teamRoundRows.Scan(&teamNumber, &i, &gemCaptures); err != nil {
-			return fmt.Errorf("%w: %w", ErrDatabase, err)
-		}
-
-		if m.Teams[teamNumber].GemCaptures == nil {
-			m.Teams[teamNumber].GemCaptures = make([]uint32, i+1)
-		}
-
-		m.Teams[teamNumber].GemCaptures[i] = gemCaptures
-	}
-
-	if err := teamRoundRows.Err(); err != nil {
-		return fmt.Errorf("%w: %w", ErrDatabase, err)
-	}
-
-	return nil
-}
-
 func getMatchHandler(c *gin.Context) {
 	if version := c.GetUint32("version"); version != 1 {
 		abortStatusError(c, http.StatusBadRequest, ErrVersion)
@@ -345,135 +198,151 @@ func getMatchHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	matches, err := loadMatches(c.Request.Context(), query.GameMode, query.ID)
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
+		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
 		return
 	}
+	c.JSON(http.StatusOK, matches)
+}
+
+func loadMatches(ctx context.Context, mode *string, playerID *uint64) ([]CompletedMatch, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback()
-
-	ctx := queryMatchContext{}
-
-	txQueryMatchStmt := tx.Stmt(queryMatchStmt)
-	defer txQueryMatchStmt.Close()
-	ctx.txQueryMatchPlayerStmt = tx.Stmt(queryMatchPlayerStmt)
-	defer ctx.txQueryMatchPlayerStmt.Close()
-	ctx.txQueryMatchPlayerStatsStmt = tx.Stmt(queryMatchPlayerStatsStmt)
-	defer ctx.txQueryMatchPlayerStatsStmt.Close()
-	ctx.txQueryMatchPlayerItemStatsStmt = tx.Stmt(queryMatchPlayerItemStatsStmt)
-	defer ctx.txQueryMatchPlayerItemStatsStmt.Close()
-	ctx.txQueryMatchTeamStmt = tx.Stmt(queryMatchTeamStmt)
-	defer ctx.txQueryMatchTeamStmt.Close()
-	ctx.txQueryMatchTeamBossStmt = tx.Stmt(queryMatchTeamBossStmt)
-	defer ctx.txQueryMatchTeamBossStmt.Close()
-	ctx.txQueryMatchPlayerRoundStmt = tx.Stmt(queryMatchPlayerRoundStmt)
-	defer ctx.txQueryMatchPlayerRoundStmt.Close()
-	ctx.txQueryMatchTeamRoundStmt = tx.Stmt(queryMatchTeamRoundStmt)
-	defer ctx.txQueryMatchTeamRoundStmt.Close()
-
-	var matches = []CompletedMatch{}
-	if query.ID != nil {
-		// FIXME: MORE CONTEXT!!
-		txQueryMatchesStmt := tx.Stmt(queryMatchesStmt)
-		defer txQueryMatchesStmt.Close()
-
-		// query all match ids that this player has been involved in.
-		matchesRows, err := txQueryMatchesStmt.Query(query.ID)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-
-		for matchesRows.Next() {
-			var m CompletedMatch
-			if err = matchesRows.Scan(&m.ID); err != nil {
-				err = fmt.Errorf("%w: %w", ErrDatabase, err)
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			matchesRows, err := txQueryMatchStmt.Query(m.ID, query.GameMode)
-			if err != nil {
-				err = fmt.Errorf("%w: %w", ErrDatabase, err)
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			if !matchesRows.Next() {
-				if err = matchesRows.Err(); err != nil {
-					err = fmt.Errorf("%w: %w", ErrDatabase, err)
-					c.Error(err)
-					abortStatusError(c, http.StatusInternalServerError, err)
-					return
-				}
-
-				continue
-			}
-
-			if err = scanMatch(matchesRows, &m); err != nil {
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			if err = queryMatch(&ctx, &m); err != nil {
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			matches = append(matches, m)
-		}
-
-		if err = matchesRows.Err(); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-	} else {
-		matchRows, err := txQueryMatchStmt.Query(nil, query.GameMode)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-
-		for matchRows.Next() {
-			var m CompletedMatch
-
-			if err = scanMatch(matchRows, &m); err != nil {
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			if err = queryMatch(&ctx, &m); err != nil {
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			matches = append(matches, m)
-		}
-
-		if err = matchRows.Err(); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
+	var playerFilter any
+	if playerID != nil {
+		playerFilter = fmt.Sprint(*playerID)
+	}
+	read := func(stmt *sql.Stmt, scan func(*sql.Rows) error) error {
+		return scanRows(tx, stmt, scan, mode, playerFilter)
 	}
 
-	c.JSON(http.StatusOK, matches)
+	matches := []CompletedMatch{}
+	byID := make(map[int64]int)
+	var hasBosses, hasRounds bool
+	err = read(queryMatchStmt, func(row *sql.Rows) error {
+		var m CompletedMatch
+		if err := scanMatch(row, &m); err != nil {
+			return err
+		}
+		hasBosses = hasBosses || m.GameMode == "pvpa"
+		hasRounds = hasRounds || m.GameMode == "ctg"
+		m.Players = make(map[uint64]Player)
+		byID[m.ID] = len(matches)
+		matches = append(matches, m)
+		return nil
+	})
+	if err != nil || len(matches) == 0 {
+		return matches, err
+	}
+
+	err = read(queryMatchPlayerStmt, func(row *sql.Rows) error {
+		var matchID int64
+		var id uint64
+		var p Player
+		var assists *uint32
+		if err := row.Scan(&matchID, &id, &p.Name, &p.Team, &p.Reward, &p.Kills, &p.Deaths, &p.Winner, &p.BossDamage, &assists); err != nil {
+			return err
+		}
+		if assists != nil {
+			p.Stats = map[string]uint32{"assists": *assists}
+		}
+		matches[byID[matchID]].Players[id] = p
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	// Team and round indexes can be sparse. Read the highest index first
+	// for each owner so each slice only needs one allocation.
+	err = read(queryMatchTeamStmt, func(row *sql.Rows) error {
+		var matchID int64
+		var number int
+		team := new(Team)
+		if err := row.Scan(&matchID, &number, &team.Points, &team.BossDamage); err != nil {
+			return err
+		}
+		m := &matches[byID[matchID]]
+		if m.Teams == nil {
+			m.Teams = make([]*Team, number+1)
+		}
+		m.Teams[number] = team
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	if hasBosses {
+		err = read(queryMatchTeamBossStmt, func(row *sql.Rows) error {
+			var matchID int64
+			var number int
+			var boss int16
+			if err := row.Scan(&matchID, &number, &boss); err != nil {
+				return err
+			}
+			m := &matches[byID[matchID]]
+			if m.GameMode == "pvpa" && number < len(m.Teams) && m.Teams[number] != nil {
+				team := m.Teams[number]
+				team.Bosses = append(team.Bosses, boss)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if !hasRounds {
+		return matches, nil
+	}
+
+	err = read(queryMatchPlayerRoundStmt, func(row *sql.Rows) error {
+		var matchID int64
+		var id uint64
+		var round int
+		var captures uint32
+		if err := row.Scan(&matchID, &id, &round, &captures); err != nil {
+			return err
+		}
+		players := matches[byID[matchID]].Players
+		p, ok := players[id]
+		if !ok || round < 0 {
+			return nil
+		}
+		if p.GemCaptures == nil {
+			p.GemCaptures = make([]uint32, round+1)
+		}
+		p.GemCaptures[round] = captures
+		players[id] = p
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	err = read(queryMatchTeamRoundStmt, func(row *sql.Rows) error {
+		var matchID int64
+		var number, round int
+		var captures uint32
+		if err := row.Scan(&matchID, &number, &round, &captures); err != nil {
+			return err
+		}
+		teams := matches[byID[matchID]].Teams
+		if number < 0 || number >= len(teams) || teams[number] == nil || round < 0 {
+			return nil
+		}
+		team := teams[number]
+		if team.GemCaptures == nil {
+			team.GemCaptures = make([]uint32, round+1)
+		}
+		team.GemCaptures[round] = captures
+		return nil
+	})
+	return matches, err
 }
 
 func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (CompletedMatch, error) {
