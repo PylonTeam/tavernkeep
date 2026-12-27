@@ -242,12 +242,12 @@ var (
 	execAchievementProgressStmt *sql.Stmt
 	execAchievementClaimStmt    *sql.Stmt
 
-	queryMatchAggregatePlayerStmt           *sql.Stmt
-	queryMatchAggregatePlayerStatStmt       *sql.Stmt
-	queryMatchAggregatePlayerItemStatStmt   *sql.Stmt
-	queryMatchAggregatePlayerTeamPointsStmt *sql.Stmt
-	queryStatsSummaryStmt                   *sql.Stmt
-	queryOfficialStmt                       *sql.Stmt
+	queryMatchAggregatePlayerStmt            *sql.Stmt
+	queryMatchAggregatePlayerStatStmt        *sql.Stmt
+	queryMatchAggregatePlayerItemStatStmt    *sql.Stmt
+	queryMatchAggregateOnePlayerItemStatStmt *sql.Stmt
+	queryStatsSummaryStmt                    *sql.Stmt
+	queryOfficialStmt                        *sql.Stmt
 
 	execMoveLegacyGemsStmt *sql.Stmt
 	deleteLegacyGemsStmt   *sql.Stmt
@@ -433,19 +433,31 @@ WHERE prototype = ?
 		return err
 	}
 
-	if queryMatchAggregatePlayerStmt, err = db.Prepare("SELECT match_player.id, name, SUM(kills), SUM(deaths), SUM(winner), COUNT() FROM match_player JOIN match ON match_player.match_id = match.id WHERE (match.game_mode = ?1 OR ?1 IS NULL) GROUP BY match_player.id ORDER BY SUM(winner) DESC, SUM(kills) DESC, MAX(match.start)"); err != nil {
+	// Restrict by match ID first so SQLite can use the match_id-leading
+	// primary keys instead of scanning all player stats for a small mode.
+	const inMode = ` IN (SELECT id FROM match WHERE game_mode = ?1 OR ?1 IS NULL)`
+	if queryMatchAggregatePlayerStmt, err = db.Prepare(`SELECT p.id, p.name, SUM(p.kills), SUM(p.deaths), SUM(p.winner), COUNT(*),
+			COALESCE(SUM(t.points), 0)
+		FROM match_player p JOIN match m ON p.match_id = m.id
+		LEFT JOIN match_team t ON m.game_mode = 'pvpa' AND p.match_id = t.match_id AND p.team = t.team
+		WHERE m.id` + inMode + `
+		GROUP BY p.id ORDER BY SUM(p.winner) DESC, SUM(p.kills) DESC, MAX(m.start)`); err != nil {
 		return err
 	}
 
-	if queryMatchAggregatePlayerStatStmt, err = db.Prepare(" SELECT key, SUM(value) FROM match_player_stat AS mps JOIN match AS m ON mps.match_id = m.id WHERE (m.game_mode = ?1 OR ?1 IS NULL) AND mps.id = ? GROUP BY mps.id, key"); err != nil {
+	if queryMatchAggregatePlayerStatStmt, err = db.Prepare(`SELECT s.id, s.key, SUM(s.value)
+		FROM match_player_stat s WHERE s.match_id` + inMode + `
+		GROUP BY s.id, s.key`); err != nil {
 		return err
 	}
 
-	if queryMatchAggregatePlayerItemStatStmt, err = db.Prepare("SELECT key, item, SUM(value) FROM match_player_item_stat AS mpis JOIN match AS m ON mpis.match_id = m.id WHERE (m.game_mode = ?1 OR ?1 IS NULL) AND mpis.id = ? GROUP BY mpis.id, key, item"); err != nil {
+	const items = `SELECT s.id, s.key, s.item, SUM(s.value)
+		FROM match_player_item_stat s WHERE s.match_id` + inMode
+	const byItem = ` GROUP BY s.id, s.key, s.item`
+	if queryMatchAggregatePlayerItemStatStmt, err = db.Prepare(items + byItem); err != nil {
 		return err
 	}
-
-	if queryMatchAggregatePlayerTeamPointsStmt, err = db.Prepare("SELECT COALESCE(SUM(mt.points), 0) FROM match_player mp LEFT JOIN match_team mt ON mp.match_id = mt.match_id AND mp.team = mt.team WHERE mp.id = ?"); err != nil {
+	if queryMatchAggregateOnePlayerItemStatStmt, err = db.Prepare(items + " AND s.id = ?2" + byItem); err != nil {
 		return err
 	}
 
@@ -471,7 +483,7 @@ WHERE prototype = ?
 
 func closeStatements() {
 	invalidateStatsSummary()
-	queryMatchAggregatePlayerTeamPointsStmt.Close()
+	queryMatchAggregateOnePlayerItemStatStmt.Close()
 	queryMatchAggregatePlayerItemStatStmt.Close()
 	queryMatchAggregatePlayerStatStmt.Close()
 	queryMatchAggregatePlayerStmt.Close()

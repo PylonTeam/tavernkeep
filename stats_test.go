@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -68,6 +69,50 @@ func TestPublicStatsMatchTheRecordedLists(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("unsupported version returned %d", w.Code)
 	}
+}
+
+func TestLeaderboardItemSelection(t *testing.T) {
+	r := publicReadFixture(t)
+	get := func(query string) []LeaderboardEntry {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/leaderboard/v1?"+query, nil))
+		var entries []LeaderboardEntry
+		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &entries) != nil || len(entries) != 108 {
+			t.Fatalf("leaderboard %q: HTTP %d (%d players)", query, w.Code, len(entries))
+		}
+		return entries
+	}
+	for _, scope := range []string{"", "gameMode=pvpa&"} {
+		full := get(scope + "compact=false")
+		if len(full[0].Stats.ItemStats["damage_dealt"]) == 0 || full[0].Stats.Stats["damage_dealt"] == 0 || full[0].Stats.TeamPointsTotal == 0 {
+			t.Fatal("missing damage, team points or item breakdown")
+		}
+		for _, q := range []string{"compact=true", "itemsFor=18446744073709551615", fmt.Sprintf("itemsFor=%d", full[0].ID)} {
+			got := get(scope + q)
+			for i, entry := range full {
+				if q != fmt.Sprintf("itemsFor=%d", entry.ID) {
+					entry.Stats.ItemStats = map[string]map[int32]uint32{}
+				}
+				if !reflect.DeepEqual(got[i], entry) {
+					t.Fatalf("rank %d for %s%s: got %+v, want %+v", i, scope, q, got[i], entry)
+				}
+			}
+		}
+	}
+	for _, q := range []string{"compact=maybe", "itemsFor=", "itemsFor=0", "itemsFor=-1", "itemsFor=18446744073709551616", "itemsFor=abc", "compact=true&itemsFor=1"} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/leaderboard/v1?"+q, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid query %q returned HTTP %d", q, w.Code)
+		}
+	}
+
+	// A compact read must not even access the item table.
+	if _, err := db.Exec("DROP TABLE match_player_item_stat"); err != nil {
+		t.Fatal(err)
+	}
+	get("compact=true")
 }
 
 func TestFilteredHistoryPreservesOpponentsAndRounds(t *testing.T) {
