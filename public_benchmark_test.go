@@ -2,13 +2,16 @@ package main
 
 import (
 	"database/sql"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
 	"github.com/gin-gonic/gin"
 )
 
-// Synthetic fixture sized to the December 2026 public boards.
+// Synthetic fixture sized to the December 2026 public boards. Run with
+// go test -run '^$' -bench BenchmarkPublicReads -benchmem -count 5
 func publicReadFixture(tb testing.TB) *gin.Engine {
 	tb.Helper()
 	conn, err := sql.Open("sqlite3", filepath.Join(tb.TempDir(), "read.db")+"?_txlock=immediate")
@@ -67,4 +70,32 @@ func publicReadFixture(tb testing.TB) *gin.Engine {
 	r.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
 	r.GET("/leaderboard/:v", corsPublic, requireVersionHandler, calcLeaderboardHandler)
 	return r
+}
+
+func BenchmarkPublicReads(b *testing.B) {
+	r := publicReadFixture(b)
+	for _, tc := range []struct{ name, path string }{
+		{"Summary", "/stats/v1/summary"},
+		{"Leaderboard", "/leaderboard/v1?gameMode=pvpa"},
+		{"Compact", "/leaderboard/v1?gameMode=pvpa&compact=true"},
+		{"Profile", "/leaderboard/v1?itemsFor=76561198100000000"},
+		{"Matches", "/match/v1?gameMode=pvpa"},
+		{"PlayerHistory", "/match/v1?id=76561198100000000"},
+		{"CaptureTheGem", "/match/v1?gameMode=ctg"},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			req := httptest.NewRequestWithContext(b.Context(), http.MethodGet, tc.path, nil)
+			b.ReportAllocs()
+			var size int
+			for b.Loop() {
+				w := httptest.NewRecorder()
+				r.ServeHTTP(w, req)
+				if w.Code != http.StatusOK {
+					b.Fatalf("GET %s: %d %s", tc.path, w.Code, w.Body)
+				}
+				size = w.Body.Len()
+			}
+			b.ReportMetric(float64(size), "body-bytes/op")
+		})
+	}
 }
