@@ -1,14 +1,88 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
+
+func TestMatchTrackedAssistsRoundTrip(t *testing.T) {
+	conn := arenasTestDB(t)
+	seedArenasTestDefinitions(t, conn)
+	arenasTestExec(t, conn, "INSERT INTO official(name, key) VALUES ('Fixture host', 'fixture-official-key')")
+	router := gin.New()
+	router.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
+	router.GET("/match/:v", requireVersionHandler, getMatchHandler)
+
+	const opponent = arenasTestPlayer + 1
+	duel := Match{
+		GameMode: "duels",
+		Players: map[uint64]Player{
+			arenasTestPlayer: {Name: "Red", Team: 1, Winner: true, Kills: 1},
+			opponent:         {Name: "Blue", Team: 3, Deaths: 1},
+		},
+		Teams: []*Team{nil, {}, nil, {}},
+	}
+	arena := Match{
+		GameMode: "arenas", Boss: arenasTestPointer(int16(262)),
+		Players: map[uint64]Player{
+			arenasTestPlayer: {Name: "Red", Team: 1, Winner: true, BossDamage: arenasTestPointer(uint32(525))},
+			opponent:         {Name: "Blue", Team: 3, Stats: map[string]uint32{"assists": 2}},
+		},
+		Teams: []*Team{nil, {BossDamage: arenasTestPointer(uint32(525))}, nil, {}},
+	}
+	for _, tc := range []struct {
+		match Match
+		flag  string
+		red   map[string]uint32
+		blue  map[string]uint32
+	}{
+		{duel, "", nil, nil},
+		{duel, "false", nil, nil},
+		{duel, "true", map[string]uint32{"assists": 0}, map[string]uint32{"assists": 0}},
+		{arena, "true", map[string]uint32{"assists": 0}, map[string]uint32{"assists": 2}},
+	} {
+		m := tc.match
+		m.Start, m.End = time.Unix(100, 0), time.Unix(160, 0)
+		m.Metrics = map[string]string{"match_token": "fixture"}
+		if tc.flag != "" {
+			m.Metrics["assists_tracked"] = tc.flag
+		}
+		body, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, "/match/v1", bytes.NewReader(body))
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer fixture-official-key")
+		post := httptest.NewRecorder()
+		router.ServeHTTP(post, request)
+		if post.Code != http.StatusCreated {
+			t.Fatalf("POST %s returned %d: %s", m.GameMode, post.Code, post.Body.String())
+		}
+
+		get := httptest.NewRecorder()
+		router.ServeHTTP(get, httptest.NewRequest(http.MethodGet, "/match/v1?gameMode="+m.GameMode, nil))
+		var matches []Match
+		if get.Code != http.StatusOK || json.Unmarshal(get.Body.Bytes(), &matches) != nil || len(matches) == 0 {
+			t.Fatalf("GET %s returned %d: %s", m.GameMode, get.Code, get.Body.String())
+		}
+		last := matches[len(matches)-1]
+		red, blue := last.Players[arenasTestPlayer], last.Players[opponent]
+		if len(last.Players) != 2 || !maps.Equal(red.Stats, tc.red) || !maps.Equal(blue.Stats, tc.blue) {
+			t.Errorf("%s flag %q: got %+v and %+v, want %+v and %+v", m.GameMode, tc.flag, red.Stats, blue.Stats, tc.red, tc.blue)
+		}
+		if m.GameMode == "arenas" && (red.BossDamage == nil || *red.BossDamage != 525) {
+			t.Errorf("missing arena boss damage: %+v", red)
+		}
+	}
+}
 
 func TestMatchSummaryReturnsRecordedAssists(t *testing.T) {
 	conn := arenasTestDB(t)
