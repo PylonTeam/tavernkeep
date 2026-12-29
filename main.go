@@ -230,7 +230,9 @@ func main() {
 		log.Println("legacy gem table exists -- those count will be actualized to profiles upon character upsert")
 	}
 
-	r := gin.Default()
+	r := gin.New()
+	// Game servers send live updates twice a second.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world"}}), gin.Recovery())
 
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
@@ -279,6 +281,12 @@ func main() {
 	r.GET("/stats/:v/summary", corsPublic, requireVersionHandler, statsSummaryHandler)
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
 	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.handle)
+
+	live := newLiveFeed()
+	r.PUT("/live/v1", officialAuthHandler, live.putState)
+	r.PUT("/live/v1/world", officialAuthHandler, live.putWorld)
+	r.GET("/live/v1", corsPublic, live.watch)
+	r.GET("/live/v1/world", corsPublic, live.getWorld)
 
 	if err := r.Run(":8080"); err != nil {
 		log.Fatalln(fmt.Errorf("unable to bind Gin engine to port 8080: %w", err))
