@@ -63,6 +63,45 @@ parallel checks and a four-second overall deadline. Failed instances
 back off to 30 then 60 seconds. HTTP responses use `no-store`. Refresh
 visible pages about every 15 seconds and stop in the background.
 
+## Live map and chat
+
+Official servers of every mode send what the in-game map shows, and everyone
+gets it right away. Only the newest state is kept, in memory. A server that
+sends nothing for 10 seconds disappears.
+
+- `PUT /live/v1/world?port=7777` requires an official key. Send the whole
+  world as gzip, up to 8 MiB compressed and 64 MiB uncompressed. Send it
+  first, and again after any failed request.
+- `PUT /live/v1?port=7777` requires an official key. Send up to 1 MiB twice
+  a second as `{ "state": {...}, "tiles": [index, number, index, number] }`.
+  Each pair gives a zero-based tile index and its new unsigned 16-bit value.
+  An incomplete pair or out-of-range index or value rejects the entire
+  batch with 400. A missing world returns 409.
+- `GET /live/v1?id=adventure-1` is a stream of server-sent events. A plain
+  message is the newest state. `world` means that the world must be loaded,
+  and `tiles` lists changed tiles as above.
+- `GET /live/v1/world?id=adventure-1` returns the world or 404. It can be 5
+  seconds old, so apply every `tiles` event since the `world` event to it.
+
+```json
+{
+  "at": 1798390430000,
+  "world": { "width": 4200, "height": 1200, "surface": 326 },
+  "players": [{ "name": "Kite", "team": 3, "x": 498.2, "y": 294, "life": 80, "maxLife": 100, "dead": false }],
+  "markers": [{ "kind": "bed", "type": 0, "team": 3, "name": "Kite", "x": 512, "y": 290 }],
+  "outlines": [{ "x": 2075, "y": 260, "width": 50, "height": 50, "color": "ff5050" }],
+  "chat": [{ "at": 1798390421000, "name": "Kite", "team": 3, "text": "nice shot" }]
+}
+```
+
+Positions are in tiles. Marker kinds are `spawn`, `bed`, `portal`, `death`,
+`pylon`, `town` and `boss`. `type` is the pylon type or the index of the town
+NPC's or boss's map icon. Team chat is never sent.
+
+The world is one little-endian 16-bit number per tile, column by column: 0
+open sky, 1 to 4 water, lava, honey and shimmer, 5 to 7 the dirt, rock and
+underworld background, 16 plus a wall id, 4096 plus a tile id.
+
 ## Match and player totals
 
 `GET /stats/v1/summary` returns the number of matches and distinct player IDs
