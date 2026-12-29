@@ -181,7 +181,7 @@ func requireVersionHandler(c *gin.Context) {
 }
 
 func corsPublic(c *gin.Context) {
-	c.Header("Access-Control-Allow-Origin", "https://emyhrberg.github.io")
+	c.Header("Access-Control-Allow-Origin", webOrigin)
 
 	c.Next()
 }
@@ -236,6 +236,9 @@ func main() {
 
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
+
+	// Keep Steam assertions and session cookies out of error reporting.
+	newWebAuth(db, "./secret/admin_steam_ids.txt").register(r)
 
 	// FIXME: how to include body content?
 	if dsn, hasDsn := os.LookupEnv("TAVERNKEEP_SENTRY_DSN"); hasDsn {

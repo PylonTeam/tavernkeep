@@ -1,8 +1,46 @@
 # Public servers, matches and leaderboards
 
-These anonymous GET routes share the site's existing CORS policy for
-`https://emyhrberg.github.io`. The Pylon website can use its local Vite proxy
-during development.
+Anonymous GET routes allow the GitHub Pages origin at
+`https://emyhrberg.github.io`. Local Vite development proxies only public reads.
+
+## Website sign-in
+
+The website at `https://emyhrberg.github.io/PylonWebsite/` calls
+`https://api.tpvpa.terraria.sh` with credentials included. Only the Pages
+origin is allowed. All projects on that origin share browser permissions.
+Game clients continue using Steam tickets and official server keys.
+
+- Send an empty `POST /auth/login`, then navigate to the Steam URL in
+  the JSON `url` field. The browser has ten minutes to finish.
+- Steam redirects to the Pages site. Remove the query from the browser
+  address and forward its parameters once to `POST /auth/callback` as
+  `application/x-www-form-urlencoded`. Tavernkeep checks the one-time
+  login cookie and verifies the response with Steam. Success returns 204.
+- Fetch `GET /auth/session` with credentials included. A guest receives
+  `{"steamId":null,"role":"player"}`. Signed-in users receive a SteamID64
+  string and either `player` or `admin`.
+- Send an empty `POST /auth/logout` with credentials from the website to end
+  the current browser session. Success returns 204, including for guests.
+
+Tavernkeep creates `web_sessions` in the existing SQLite database on startup.
+Both cookies are Secure, HttpOnly, host-only and partitioned under the
+Pages site. All four requests originate there so the browser uses the same
+cookie partition. The session cookie contains a random token. SQLite stores its hash,
+SteamID64 and fixed expiry, 30 days from sign-in. Restarts preserve completed
+sessions. An interrupted sign-in must start again. Successful sign-ins remove
+expired rows.
+
+### Website admins
+
+Create `./secret/admin_steam_ids.txt` in the Tavernkeep working directory
+to grant admin access. Use one SteamID64 per line. Blank lines and anything
+after `#` are ignored. Keep this file private and writable only by trusted
+operators. An empty, missing or unreadable file grants no admin access.
+
+The server checks the current file on each session read and protected request.
+Use `webAuth.requireAdmin` on any admin endpoint. Removing an ID changes that
+user to Player without ending their session. Website roles are independent of
+in-game permissions and grant no database editor access.
 
 ## Community servers
 
