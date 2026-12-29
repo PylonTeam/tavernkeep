@@ -42,13 +42,17 @@ func (t liveTest) expect(code int, method, path, body string) {
 	}
 }
 
-func (t liveTest) sendWorld(tiles string) {
-	t.Helper()
+func gzipTiles(tiles string) string {
 	var body bytes.Buffer
 	zip := gzip.NewWriter(&body)
 	zip.Write([]byte(tiles))
 	zip.Close()
-	t.expect(204, "PUT", "/live/v1/world?port=7777", body.String())
+	return body.String()
+}
+
+func (t liveTest) sendWorld(tiles string) {
+	t.Helper()
+	t.expect(204, "PUT", "/live/v1/world?port=7777", gzipTiles(tiles))
 }
 
 func (t liveTest) world() string {
@@ -155,4 +159,35 @@ func TestLiveUploadsAreChecked(t *testing.T) {
 	live.expect(400, "PUT", "/live/v1?port=7791", strings.Repeat("a", maxLiveState+1))
 	live.expect(404, "GET", "/live/v1?id=unknown", "")
 	live.expect(404, "GET", "/live/v1/world?id=unknown", "")
+}
+
+func TestLiveRejectsIncompleteWorld(t *testing.T) {
+	live := newLiveTest(t)
+	live.sendWorld("aabb")
+	for _, tiles := range []string{"", "abc"} {
+		live.expect(400, "PUT", "/live/v1/world?port=7777", gzipTiles(tiles))
+	}
+	if live.world() != "aabb" {
+		t.Fatal("invalid world replaced the current one")
+	}
+}
+
+func TestLiveWorldDecodedSizeLimit(t *testing.T) {
+	if _, err := readLiveTiles(strings.NewReader(gzipTiles("aabb")), 4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLiveTiles(strings.NewReader(gzipTiles("aabbcc")), 4); err == nil {
+		t.Fatal("accepted a world over the decoded size limit")
+	}
+}
+
+func TestLiveRejectsInvalidTileBatch(t *testing.T) {
+	live := newLiveTest(t)
+	live.sendWorld("aabb")
+	for _, tiles := range []string{"[0,1,1]", "[0,1,-1,2]", "[0,1,2,2]", "[0,1,1,-1]", "[0,1,1,65536]"} {
+		live.expect(400, "PUT", "/live/v1?port=7777", `{"state":{},"tiles":`+tiles+`}`)
+	}
+	if live.world() != "aabb" {
+		t.Fatal("part of an invalid tile batch was applied")
+	}
 }

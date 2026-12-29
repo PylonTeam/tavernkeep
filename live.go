@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -17,11 +18,12 @@ import (
 )
 
 const (
-	liveQuiet    = 10 * time.Second // A server that stops sending disappears.
-	liveZipAge   = 5 * time.Second
-	liveChanges  = 40 // At two updates a second, well over liveZipAge.
-	maxLiveState = 1 << 20
-	maxLiveWorld = 8 << 20
+	liveQuiet        = 10 * time.Second // A server that stops sending disappears.
+	liveZipAge       = 5 * time.Second
+	liveChanges      = 40 // At two updates a second, well over liveZipAge.
+	maxLiveState     = 1 << 20
+	maxLiveWorld     = 8 << 20
+	maxLiveTileBytes = 64 << 20 // A large 8400 × 2400 world takes about 38 MiB.
 )
 
 // What one server looks like right now, held in memory only.
@@ -63,17 +65,28 @@ func (f liveFeed) sender(c *gin.Context) *liveServer {
 	return nil
 }
 
+func readLiveTiles(body io.Reader, limit int64) ([]byte, error) {
+	zip, err := gzip.NewReader(body)
+	if err != nil {
+		return nil, err
+	}
+	defer zip.Close()
+	tiles, err := io.ReadAll(io.LimitReader(zip, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(tiles) == 0 || int64(len(tiles)) > limit || len(tiles)%2 != 0 {
+		return nil, fmt.Errorf("invalid world size, expected complete 16-bit tiles within %d bytes", limit)
+	}
+	return tiles, nil
+}
+
 func (f liveFeed) putWorld(c *gin.Context) {
 	s := f.sender(c)
 	if s == nil {
 		return
 	}
-	zip, err := gzip.NewReader(http.MaxBytesReader(c.Writer, c.Request.Body, maxLiveWorld))
-	if err != nil {
-		abortStatusError(c, http.StatusBadRequest, err)
-		return
-	}
-	tiles, err := io.ReadAll(zip)
+	tiles, err := readLiveTiles(http.MaxBytesReader(c.Writer, c.Request.Body, maxLiveWorld), maxLiveTileBytes)
 	if err != nil {
 		abortStatusError(c, http.StatusBadRequest, err)
 		return
@@ -107,6 +120,13 @@ func (f liveFeed) putState(c *gin.Context) {
 	if s.tiles == nil { // Tavernkeep restarted. The game server sends the world again.
 		c.AbortWithStatus(http.StatusConflict)
 		return
+	}
+	// Validate the full batch first. A rejected update must leave the world intact.
+	for change := range slices.Chunk(update.Tiles, 2) {
+		if len(change) != 2 || change[0] < 0 || change[0] >= len(s.tiles)/2 || change[1] < 0 || change[1] > math.MaxUint16 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
 	}
 	for change := range slices.Chunk(update.Tiles, 2) {
 		binary.LittleEndian.PutUint16(s.tiles[change[0]*2:], uint16(change[1]))
