@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -65,22 +66,37 @@ func (t liveTest) world() string {
 	return string(tiles)
 }
 
+// A keepalive may write again after the test has drained the previous events.
+type liveRecorder struct {
+	*httptest.ResponseRecorder
+	mu sync.Mutex
+}
+
+func (w *liveRecorder) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.ResponseRecorder.Write(p)
+}
+
 // Opens a viewer and returns what it received since the last read.
 func (t liveTest) watch() (read func() string, header http.Header) {
 	ctx, cancel := context.WithCancel(t.Context())
-	w := httptest.NewRecorder()
+	w := &liveRecorder{ResponseRecorder: httptest.NewRecorder()}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		t.router.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "GET", "/live/v1?id=adventure-1", nil))
 	}()
 	t.Cleanup(func() { cancel(); <-done })
+	synctest.Wait()
 	return func() string {
 		synctest.Wait()
+		w.mu.Lock()
+		defer w.mu.Unlock()
 		events := strings.ReplaceAll(w.Body.String(), ":\n\n", "")
 		w.Body.Reset()
 		return strings.ReplaceAll(events, "\n", "|")
-	}, w.Header()
+	}, w.Header().Clone()
 }
 
 func TestLiveUpdatesReachViewersAtOnce(t *testing.T) {
