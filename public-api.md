@@ -42,6 +42,54 @@ Use `webAuth.requireAdmin` on any admin endpoint. Removing an ID changes that
 user to Player without ending their session. Website roles are independent of
 in-game permissions and grant no database editor access.
 
+### Live server logs (admins only)
+
+On a dedicated server, Pylon uses `-official` and `-live` to send the file
+selected by tModLoader's `Logging.LogPath`. It uploads startup lines once and
+then sends new bytes about once per second, independently of map and chat.
+Tavernkeep keeps each active log in memory. After 20 seconds without a valid
+update the log expires. No additional service or database table is required.
+
+The sender uses its official bearer key for
+`PUT /live/v1/log?port=7791&run=<id>&offset=0&length=123`. The ID is a new
+32-character lowercase hex GUID for each file or replay. The body contains
+up to 256 KiB of raw bytes at that offset. Length is the current file size.
+Send an empty update at EOF every five seconds when idle. A 204 acknowledges
+the bytes, including an identical retry. A 409 asks for a fresh replay after
+a gap or restart. For files over 64 MiB begin the replay 4 MiB from EOF and
+add `&tail=1` to the first request. Ports come from the community server list.
+The first official key to upload owns that port while its log is active.
+
+Include website credentials on both GET requests below. Tavernkeep checks
+the session and admin file each time. A denied request returns 403. A server
+without an active, fully received log returns 404. The live log stays out of
+public map and chat events, request traces and browser caches.
+
+- `GET /admin/server-log?id=duels-1` returns the latest complete lines within
+  256 KiB as `{ "text": "...", "cursor": "...", "reset": true }`. Pass
+  `&cursor=...` on the next request. Append the new text unless `reset` is
+  true, in which case replace the entire view. Use a separate cursor per server.
+- `GET /admin/server-log/download?id=duels-1` downloads the current log up to
+  64 MiB. A larger file returns 413 and can still be followed in the live view.
+
+The viewer waits for each line to finish. The download preserves the exact
+file bytes, including any unfinished last line. Neither endpoint redacts
+credentials or player information. Treat downloaded logs as private.
+
+### Archived match logs (admins only)
+
+The official match owner sends the original attachment to
+`PUT /match-logs/v2/:id`. Tavernkeep stores it privately and reports
+`hasLog: true` in the match listing when available. It never gives
+the browser an object storage link. A signed-in admin can download the
+unmodified attachment with `GET /admin/match-logs/:id`. If a match has both
+formats, the tModLoader file takes precedence over the legacy transcript.
+
+Restrict anonymous bucket access to the public `replay/` prefix. All
+objects under `match-logs/`, including old `match-logs/v2/` attachments,
+must have private ACLs. Check that unauthenticated requests to previously
+shared links are denied and that Tavernkeep can still read the objects.
+
 ## Community servers
 
 `GET /servers/v1` returns the eight configured instances in `servers`.
@@ -70,6 +118,9 @@ An example response from a population-only server looks like this.
 - `host` and `port` are the public TCP endpoint. `responseMs` measures
   the API host's first game reply and can be null. `checkedAt` is the last
   check. `lastSuccessAt` is the last online sample or null.
+- `worldName` is the loaded tModLoader world name when supplied by Pylon.
+  The optional `PylonStatus\x05` frame follows any roster IDs and contains
+  the UTF-8 byte length in one byte followed by the name.
 - `online` can have a null count on a legacy server. A full admission
   rejection is `full` with unknown counts. Other states are `protected`,
   `rejected`, `refused`, `timeout`, `incompatible` and `unavailable`. Keep
@@ -85,27 +136,41 @@ An example response from a population-only server looks like this.
   `isPaused`, `seconds`, `clock`, `arenaName`, `bossType`, `redBossDamage`
   and `blueBossDamage`. Hide negative seconds. Keep `snapshot` clocks
   and paused clocks fixed. For `countdown` and `elapsed`, subtract or add
-  elapsed time since the check, then correct on refresh.
+  elapsed time since the match sample became visible, then correct on refresh.
 - Only a detail read may include `match.players`, a filtered scoreboard.
   Occupancy is independent of its length. Players have `name`, `team`,
   `kills`, `deaths`, `assists` and optional verified decimal `steamId`
   and `avatarUrl`. Show statistics only during play and results. The
   scoreboard does not expose authoritative team points or kit contents.
 
+The public list and detail keep the latest status, population, mods and world
+name. Match details, rosters, scores and timers use a snapshot at least
+90 seconds old. While the delay fills, `matchPending` is true and `match`
+is null. Advance the clock from `matchCheckedAt` plus `matchDelay` seconds.
+Website admins use the same GET requests under `/admin/servers/v1` with
+credentials for the current match and advance clocks from `checkedAt`.
+
 The handler uses loopback game ports from Pylon's built-in list. Keep
 `communityServers` aligned with `Common/MainMenu/ServerList/CommunityServers.cs`
 when ports change. Set `TAVERNKEEP_TML_NET_VERSION` on the API host if
 the game packs move beyond `tModLoader v2026.10.3.1!2026.10.3`.
-All readers share one on-demand 15-second snapshot, with up to four
+All readers share one background 15-second snapshot, with up to four
 parallel checks and a four-second overall deadline. Failed instances
 back off to 30 then 60 seconds. HTTP responses use `no-store`. Refresh
 visible pages about every 15 seconds and stop in the background.
 
 ## Live map and chat
 
-Official servers of every mode send what the in-game map shows, and everyone
-gets it right away. Only the newest state is kept, in memory. A server that
-sends nothing for 10 seconds disappears.
+Official servers launched with `-live` send what the in-game map shows.
+Tavernkeep delays the public stream, chat, tile changes and world downloads
+by 90 seconds from receipt. A new feed needs 90 seconds to fill after startup.
+An idle Pylon server sends a state every three seconds. A feed with no state
+for 10 seconds stops displaying until the next update.
+
+Website admins can request `GET /admin/live/v1?id=adventure-1` and
+`GET /admin/live/v1/world?id=adventure-1` with credentials to see the
+current state. The stream rechecks authorization before sending updates.
+An `event: denied` closes the stream when the session loses admin access.
 
 - `PUT /live/v1/world?port=7777` requires an official key. Send the whole
   world as gzip, up to 8 MiB compressed and 64 MiB uncompressed. Send it

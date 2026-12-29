@@ -219,6 +219,7 @@ var (
 	execInsertItemStmt *sql.Stmt
 
 	queryMatchStmt            *sql.Stmt
+	queryMatchLogStmt         *sql.Stmt
 	queryMatchPlayerStmt      *sql.Stmt
 	queryMatchTeamStmt        *sql.Stmt
 	queryMatchTeamBossStmt    *sql.Stmt
@@ -318,9 +319,23 @@ WHERE prototype = ?
 	const selected = ` IN (SELECT m.id FROM match m
 		WHERE (?1 IS NULL OR m.game_mode = ?1)
 		AND (?2 IS NULL OR m.id IN (SELECT match_id FROM match_player WHERE id = ?2)))`
+	// Older installations have an additional transcript archive. Prefer
+	// the original tModLoader file when both formats exist for a match.
+	var legacy bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='match_log')").Scan(&legacy); err != nil {
+		return err
+	}
+	logs := "SELECT match_id, 2 AS version FROM match_log_v2 WHERE published_at IS NOT NULL"
+	if legacy {
+		logs += " UNION ALL SELECT match_id, 1 FROM match_log WHERE published_at IS NOT NULL"
+	}
+	if queryMatchLogStmt, err = db.Prepare(`SELECT m.game_mode, l.version FROM match m JOIN (` + logs + `) l
+		ON l.match_id=m.id WHERE m.id=? ORDER BY l.version DESC LIMIT 1`); err != nil {
+		return err
+	}
 	if queryMatchStmt, err = db.Prepare(`SELECT m.id, m.start, m.end, m.game_mode, m.recorded,
-		m.replay_url, m.official_identity_subject, m.boss, l.log_url
-		FROM match m LEFT JOIN match_log_v2 l ON l.match_id = m.id
+		m.replay_url, m.official_identity_subject, m.boss, m.id IN (SELECT match_id FROM (` + logs + `))
+		FROM match m
 		WHERE m.id` + selected + ` ORDER BY m.id`); err != nil {
 		return err
 	}
@@ -521,6 +536,7 @@ func closeStatements() {
 	queryMatchTeamStmt.Close()
 	queryMatchPlayerStmt.Close()
 	queryMatchStmt.Close()
+	queryMatchLogStmt.Close()
 
 	execInsertItemStmt.Close()
 	execReduceGemsStmt.Close()

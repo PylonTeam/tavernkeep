@@ -62,6 +62,36 @@ func statusIdentities(ids ...uint64) []byte {
 	return statusFrame(0, payload)
 }
 
+func statusWorld(name string) []byte {
+	payload := append([]byte("PylonStatus\x05"), byte(len(name)))
+	return statusFrame(0, append(payload, name...))
+}
+
+func TestProbeWorldName(t *testing.T) {
+	// This exact frame is also asserted in TerrariaServerProbeTests.cs.
+	world := []byte("\x19\x00\x00PylonStatus\x05\x09Düels_42")
+	for _, before := range [][]byte{nil, statusFrame(0, statusManifest()), statusFrame(0, statusRoster())} {
+		reply := iotest.OneByteReader(bytes.NewReader(append(before, world...)))
+		d := readServerDetails(reply)
+		if d == nil || d.WorldName != "Düels_42" {
+			t.Fatalf("world missing after %d bytes: %+v", len(before), d)
+		}
+	}
+
+	roster := statusFrame(0, statusRoster())
+	prefix := append(roster, statusIdentities(probeAccount, 0, probeAccount+1)...)
+	for _, invalid := range [][]byte{
+		nil, world[:len(world)-1], statusWorld(""), statusWorld("  "), statusWorld("a\rb"),
+		statusWorld("bad\xff"), statusWorld(strings.Repeat("x", 256)),
+		statusFrame(0, []byte("PylonStatus\x05\x02abc")), statusFrame(0, []byte("PylonStatus\x03\x03abc")),
+	} {
+		d := readServerDetails(bytes.NewReader(append(prefix, invalid...)))
+		if d == nil || d.WorldName != "" || d.Match == nil || d.Match.Players[0].SteamID != probeAccount {
+			t.Fatalf("malformed world affected earlier frames: %+v", d)
+		}
+	}
+}
+
 func TestProbeServer(t *testing.T) {
 	// Check the whole wire exchange, including the total packet length and the
 	// 7-bit UTF-8 byte length. No mod synchronization or login follows the hello.

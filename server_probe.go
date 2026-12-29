@@ -23,6 +23,8 @@ const (
 	populationTag   = "PylonStatus\x01"
 	detailsTag      = "PylonStatus\x02"
 	steamIDsTag     = "PylonStatus\x04"
+	worldNameTag    = "PylonStatus\x05"
+	maxWorldPayload = len(worldNameTag) + 1 + 255
 	fullReason      = "\x02\x10CLI.ServerIsFull\x00"
 	maxDetailsBytes = 32 * 1024
 )
@@ -35,8 +37,9 @@ type serverProbeResult struct {
 }
 
 type serverDetails struct {
-	Mods  []serverMod
-	Match *serverMatch
+	Mods      []serverMod
+	Match     *serverMatch
+	WorldName string
 }
 
 type serverMod struct {
@@ -208,28 +211,46 @@ func readServerReply(r io.Reader) serverProbeResult {
 	}
 }
 
-func readServerDetails(r io.Reader) *serverDetails {
+func readStatusPayload(r io.Reader, limit int) []byte {
 	kind, n, err := readStatusHeader(r)
-	if err != nil || kind != 0 || n <= len(detailsTag) || n > maxDetailsBytes {
+	if err != nil || kind != 0 || n <= 0 || n > limit {
 		return nil
 	}
 	payload := make([]byte, n)
 	if _, err := io.ReadFull(r, payload); err != nil {
 		return nil
 	}
+	return payload
+}
+
+func readServerDetails(r io.Reader) *serverDetails {
+	payload := readStatusPayload(r, maxDetailsBytes)
 	details := decodeServerDetails(payload)
-	if details == nil || details.Match == nil || len(details.Match.Players) == 0 {
-		return details
+	if details != nil {
+		var players []serverPlayer
+		if details.Match != nil {
+			players = details.Match.Players
+		}
+		// The world follows the roster IDs when present. A server may
+		// omit either extension, including on an empty world.
+		idSize := len(steamIDsTag) + 8*len(players)
+		payload = readStatusPayload(r, max(maxWorldPayload, idSize))
+		if len(players) > 0 && len(payload) == idSize && bytes.HasPrefix(payload, []byte(steamIDsTag)) {
+			attachSteamIDs(players, payload[len(steamIDsTag):])
+			payload = readStatusPayload(r, maxWorldPayload)
+		}
 	}
 
-	players := details.Match.Players
-	kind, n, err = readStatusHeader(r)
-	if err != nil || kind != 0 || n != len(steamIDsTag)+8*len(players) {
+	raw, ok := bytes.CutPrefix(payload, []byte(worldNameTag))
+	if !ok {
 		return details
 	}
-	ids := make([]byte, n)
-	if _, err := io.ReadFull(r, ids); err == nil && string(ids[:len(steamIDsTag)]) == steamIDsTag {
-		attachSteamIDs(players, ids[len(steamIDsTag):])
+	body := bytes.NewBuffer(raw)
+	if name, ok := readStatusText(body); ok && body.Len() == 0 && strings.TrimSpace(name) != "" {
+		if details == nil {
+			details = &serverDetails{}
+		}
+		details.WorldName = name
 	}
 	return details
 }

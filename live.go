@@ -28,6 +28,7 @@ const (
 
 // What one server looks like right now, held in memory only.
 type liveServer struct {
+	delay   *liveDelay // Only the official upload side queues public updates.
 	mu      sync.Mutex
 	at      time.Time
 	state   []byte
@@ -86,20 +87,38 @@ func (f liveFeed) putWorld(c *gin.Context) {
 	if s == nil {
 		return
 	}
-	tiles, err := readLiveTiles(http.MaxBytesReader(c.Writer, c.Request.Body, maxLiveWorld), maxLiveTileBytes)
+	compressed, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxLiveWorld))
 	if err != nil {
 		abortStatusError(c, http.StatusBadRequest, err)
 		return
 	}
+	tiles, err := readLiveTiles(bytes.NewReader(compressed), maxLiveTileBytes)
+	if err != nil {
+		abortStatusError(c, http.StatusBadRequest, err)
+		return
+	}
+	c.Status(s.replaceWorld(tiles, compressed))
+}
+
+func (s *liveServer) replaceWorld(tiles, compressed []byte) int {
 	s.zipping.Lock()
 	defer s.zipping.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.delay != nil && !s.delay.enqueue(delayedUpdate{world: compressed}) {
+		return http.StatusServiceUnavailable
+	}
 	s.zipped, s.tiles = nil, tiles
+	s.state, s.at = nil, time.Time{}
 	// Past the number every viewer waits for, so they all load this world.
 	s.first += len(s.changes) + 1
 	s.changes = nil
-	c.Status(http.StatusNoContent)
+	return http.StatusNoContent
+}
+
+type liveUpdate struct {
+	State json.RawMessage
+	Tiles []int // Index and new number, for each changed tile.
 }
 
 func (f liveFeed) putState(c *gin.Context) {
@@ -107,26 +126,28 @@ func (f liveFeed) putState(c *gin.Context) {
 	if s == nil {
 		return
 	}
-	var update struct {
-		State json.RawMessage
-		Tiles []int // Index and new number, for each changed tile.
-	}
+	var update liveUpdate
 	if err := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxLiveState)).Decode(&update); err != nil {
 		abortStatusError(c, http.StatusBadRequest, err)
 		return
 	}
+	c.Status(s.apply(update))
+}
+
+func (s *liveServer) apply(update liveUpdate) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.tiles == nil { // Tavernkeep restarted. The game server sends the world again.
-		c.AbortWithStatus(http.StatusConflict)
-		return
+		return http.StatusConflict
 	}
 	// Validate the full batch first. A rejected update must leave the world intact.
 	for change := range slices.Chunk(update.Tiles, 2) {
 		if len(change) != 2 || change[0] < 0 || change[0] >= len(s.tiles)/2 || change[1] < 0 || change[1] > math.MaxUint16 {
-			c.AbortWithStatus(http.StatusBadRequest)
-			return
+			return http.StatusBadRequest
 		}
+	}
+	if s.delay != nil && !s.delay.enqueue(delayedUpdate{update: update}) {
+		return http.StatusServiceUnavailable
 	}
 	for change := range slices.Chunk(update.Tiles, 2) {
 		binary.LittleEndian.PutUint16(s.tiles[change[0]*2:], uint16(change[1]))
@@ -142,12 +163,16 @@ func (f liveFeed) putState(c *gin.Context) {
 	s.at, s.state = time.Now(), update.State
 	close(s.updated)
 	s.updated = make(chan struct{})
-	c.Status(http.StatusNoContent)
+	return http.StatusNoContent
 }
 
 // Server-sent events: one connection per viewer, written to as updates arrive.
 // A slow viewer skips states but never tiles.
 func (f liveFeed) watch(c *gin.Context) {
+	f.stream(c, nil)
+}
+
+func (f liveFeed) stream(c *gin.Context, auth *webAuth) {
 	s := f[c.Query("id")]
 	if s == nil {
 		c.AbortWithStatus(http.StatusNotFound)
@@ -157,6 +182,13 @@ func (f liveFeed) watch(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Accel-Buffering", "no") // Without it nginx holds small events back.
 	for next := -1; ; {
+		// The initial request was authorized by requireAdmin. An open
+		// stream must also stop if the session or admin entry goes away.
+		if auth != nil && c.Writer.Written() && auth.current(c).Role != "admin" {
+			fmt.Fprint(c.Writer, "event: denied\ndata: denied\n\n")
+			c.Writer.Flush()
+			return
+		}
 		events := bytes.NewBufferString(":\n\n") // Keeps a quiet connection open.
 		s.mu.Lock()
 		updated := s.updated

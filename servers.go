@@ -41,17 +41,21 @@ var communityServers = [...]communityServer{
 
 type serverRow struct {
 	communityServer
-	Host          string       `json:"host"`
-	State         string       `json:"state"`
-	Players       *int         `json:"players"`
-	Capacity      *int         `json:"capacity"`
-	CheckedAt     time.Time    `json:"checkedAt"`
-	LastSuccessAt *time.Time   `json:"lastSuccessAt"`
-	ResponseMS    *int         `json:"responseMs"`
-	Stale         bool         `json:"stale"`
-	ModeVerified  *bool        `json:"modeVerified"`
-	Match         *serverMatch `json:"match"`
-	RequiredMods  []serverMod  `json:"requiredMods,omitempty"`
+	Host           string       `json:"host"`
+	WorldName      string       `json:"worldName,omitempty"`
+	State          string       `json:"state"`
+	Players        *int         `json:"players"`
+	Capacity       *int         `json:"capacity"`
+	CheckedAt      time.Time    `json:"checkedAt"`
+	LastSuccessAt  *time.Time   `json:"lastSuccessAt"`
+	ResponseMS     *int         `json:"responseMs"`
+	Stale          bool         `json:"stale"`
+	ModeVerified   *bool        `json:"modeVerified"`
+	Match          *serverMatch `json:"match"`
+	MatchDelay     int          `json:"matchDelay,omitempty"`
+	MatchCheckedAt *time.Time   `json:"matchCheckedAt,omitempty"`
+	MatchPending   bool         `json:"matchPending,omitempty"`
+	RequiredMods   []serverMod  `json:"requiredMods,omitempty"`
 
 	retryDelay time.Duration
 }
@@ -72,6 +76,12 @@ type serverBrowser struct {
 	rows       []serverRow
 	expires    time.Time
 	refreshing chan struct{}
+	history    []serverSample
+}
+
+type serverSample struct {
+	at   time.Time
+	rows []serverRow
 }
 
 func newServerBrowser(version string, avatars *avatarCache) *serverBrowser {
@@ -82,6 +92,14 @@ func newServerBrowser(version string, avatars *avatarCache) *serverBrowser {
 }
 
 func (b *serverBrowser) handle(c *gin.Context) {
+	b.serve(c, false)
+}
+
+func (b *serverBrowser) delayed(c *gin.Context) {
+	b.serve(c, true)
+}
+
+func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 	c.Header("Cache-Control", "no-store")
 	if c.GetUint32("version") != 1 || c.Param("v") != "v1" {
 		abortStatusError(c, http.StatusBadRequest, ErrVersion)
@@ -101,6 +119,9 @@ func (b *serverBrowser) handle(c *gin.Context) {
 	rows := b.snapshot(c.Request.Context())
 	if rows == nil { // the requesting client disconnected
 		return
+	}
+	if delayed {
+		rows = b.spectatorRows(rows, time.Now())
 	}
 	if index >= 0 {
 		row := rows[index]
@@ -132,6 +153,51 @@ func (b *serverBrowser) handle(c *gin.Context) {
 		}
 	}
 	c.JSON(http.StatusOK, list)
+}
+
+// Keep the delay populated even if nobody has the website open. Use the
+// same shared probe and retry intervals as the HTTP handlers.
+func (b *serverBrowser) monitor(ctx context.Context) {
+	for ctx.Err() == nil {
+		b.snapshot(ctx)
+		b.mu.Lock()
+		wait := time.Until(b.expires)
+		b.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// Keep availability, address, world, mods and population current. Never
+// fall back to a live scoreboard when there is no delayed sample yet.
+func (b *serverBrowser) spectatorRows(current []serverRow, now time.Time) []serverRow {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var past []serverRow
+	for _, sample := range b.history {
+		age := now.Sub(sample.at)
+		if age >= spectatorDelay && age < spectatorDelay+2*serverTTL {
+			past = sample.rows
+		}
+	}
+	rows := slices.Clone(current)
+	for i := range rows {
+		row := &rows[i]
+		row.Match, row.MatchDelay = nil, int(spectatorDelay.Seconds())
+		if (row.State != "online" && row.State != "full") || (row.ModeVerified != nil && !*row.ModeVerified) {
+			continue
+		}
+		if past == nil || (past[i].State != "online" && past[i].State != "full") {
+			row.MatchPending = true
+			continue
+		}
+		row.Match = past[i].Match
+		row.MatchCheckedAt = &past[i].CheckedAt
+	}
+	return rows
 }
 
 // A refresh belongs to all readers. A canceled HTTP request can stop waiting
@@ -189,6 +255,11 @@ func (b *serverBrowser) refresh(previous []serverRow) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.rows = rows
+	b.history = append(b.history, serverSample{time.Now(), rows})
+	// Nine probes cover the 90-second delay plus refresh jitter.
+	if len(b.history) > 9 {
+		b.history = slices.Delete(b.history, 0, len(b.history)-9)
+	}
 	b.expires = time.Now().Add(serverTTL)
 	close(b.refreshing)
 	b.refreshing = nil
@@ -201,6 +272,10 @@ func checkedServer(server communityServer, old serverRow, result serverProbeResu
 	case "online":
 		row.Players, row.Capacity, row.LastSuccessAt = result.Players, result.Capacity, &now
 		if details := result.Details; details != nil {
+			row.WorldName = details.WorldName
+			if len(details.Mods) == 0 {
+				return row
+			}
 			row.RequiredMods = slices.Clone(details.Mods)
 			expected := map[string]string{"adventure": "PvPAdventure", "arenas": "PvPArenas", "duels": "Duels"}[server.Mode]
 			verified := slices.ContainsFunc(details.Mods, func(m serverMod) bool { return m.Name == expected })

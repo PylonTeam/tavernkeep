@@ -251,11 +251,15 @@ func (a *webAuth) current(c *gin.Context) webSession {
 	err := a.db.QueryRowContext(c.Request.Context(), `SELECT steam_id FROM web_sessions
 		WHERE token_hash = ? AND expires_at > unixepoch()`, tokenHash(token)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		setWebCookie(c, sessionCookie, "", -1)
+		if !c.Writer.Written() {
+			setWebCookie(c, sessionCookie, "", -1)
+		}
 		return s
 	}
 	if err != nil {
-		abortStatusError(c, http.StatusServiceUnavailable, ErrDatabase)
+		if !c.Writer.Written() {
+			abortStatusError(c, http.StatusServiceUnavailable, ErrDatabase)
+		}
 		return s
 	}
 	s.SteamID = &id

@@ -220,9 +220,9 @@ func main() {
 	if !configured {
 		avatarKey = steamApiKey
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	if steamAvatars = newAvatarCache(avatarKey); steamAvatars != nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		go steamAvatars.run(ctx, db)
 	}
 
@@ -231,14 +231,23 @@ func main() {
 	}
 
 	r := gin.New()
-	// Game servers send live updates twice a second.
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world"}}), gin.Recovery())
+	// Skip frequent live updates and private log cursors.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world", "/live/v1/log", "/admin/server-log"}}), gin.Recovery())
 
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
 
-	// Keep Steam assertions and session cookies out of error reporting.
-	newWebAuth(db, "./secret/admin_steam_ids.txt").register(r)
+	// Keep Steam assertions, session cookies and private logs out of error reporting.
+	web := newWebAuth(db, "./secret/admin_steam_ids.txt")
+	web.register(r)
+	registerServerLogs(r, web)
+	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
+	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
+	registerLive(r, web)
+	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
+	go servers.monitor(ctx)
+	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
+	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 
 	// FIXME: how to include body content?
 	if dsn, hasDsn := os.LookupEnv("TAVERNKEEP_SENTRY_DSN"); hasDsn {
@@ -272,7 +281,6 @@ func main() {
 
 	r.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
 	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
-	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 
 	r.GET("/accolades/:v", requireVersionHandler, getAccoladesHandler)
 
@@ -282,14 +290,6 @@ func main() {
 
 	r.GET("/leaderboard/:v", corsPublic, requireVersionHandler, calcLeaderboardHandler)
 	r.GET("/stats/:v/summary", corsPublic, requireVersionHandler, statsSummaryHandler)
-	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
-	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.handle)
-
-	live := newLiveFeed()
-	r.PUT("/live/v1", officialAuthHandler, live.putState)
-	r.PUT("/live/v1/world", officialAuthHandler, live.putWorld)
-	r.GET("/live/v1", corsPublic, live.watch)
-	r.GET("/live/v1/world", corsPublic, live.getWorld)
 
 	if err := r.Run(":8080"); err != nil {
 		log.Fatalln(fmt.Errorf("unable to bind Gin engine to port 8080: %w", err))

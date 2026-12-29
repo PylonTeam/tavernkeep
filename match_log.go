@@ -10,7 +10,6 @@ import (
 	"io"
 	"mime"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,18 +21,64 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const maxPublicMatchLogBytes = 8 * 1024 * 1024
+const maxMatchLogBytes = 8 * 1024 * 1024
 
 var (
-	errInvalidPublicMatchLog = errors.New("invalid public match log")
-	errForeignMatchLog       = errors.New("match belongs to another official host")
-	errMatchLogConflict      = errors.New("a different public log already exists for this match")
-	errMatchLogStorage       = errors.New("could not save public match log")
-	nativeMatchLogHeader     = regexp.MustCompile(`^\[(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}\] \[[A-Za-z0-9 ._#:+()/-]{1,80}/(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\] \[[A-Za-z0-9 ._+-]{1,80}\]:`)
+	errInvalidMatchLog   = errors.New("invalid match log")
+	errForeignMatchLog   = errors.New("match belongs to another official host")
+	errMatchLogConflict  = errors.New("a different log already exists for this match")
+	errMatchLogStorage   = errors.New("could not save match log")
+	nativeMatchLogHeader = regexp.MustCompile(`^\[(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}\] \[[A-Za-z0-9 ._#:+()/-]{1,80}/(?:TRACE|DEBUG|INFO|WARN|ERROR|FATAL)\] \[[A-Za-z0-9 ._+-]{1,80}\]:`)
 )
 
-type publicMatchLogReceipt struct {
-	LogURL string `json:"logUrl"`
+func matchLogID(c *gin.Context) (int64, bool) {
+	raw := c.Param("id")
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != raw {
+		abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
+		return 0, false
+	}
+	return id, true
+}
+
+// Never fetch a URL stored in an old match row. Resolve only the two known
+// object layouts in our own bucket, after requireAdmin checks the session.
+func matchLogDownloadHandler(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	id, ok := matchLogID(c)
+	if !ok {
+		return
+	}
+	ctx := c.Request.Context()
+	var gameMode string
+	var version int
+	err := queryMatchLogStmt.QueryRowContext(ctx, id).Scan(&gameMode, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	if err != nil {
+		reportMatchLogDatabaseError(c, err)
+		return
+	}
+	key := fmt.Sprintf("match-logs/v2/%d.log", id)
+	if version == 1 {
+		key = fmt.Sprintf("match-logs/%d.log", id)
+	}
+	object, err := s3Client.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(s3ReplayBucket), Key: aws.String(key)})
+	if err != nil {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	defer object.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(object.Body, maxMatchLogBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxMatchLogBytes {
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
+	c.Header("Content-Disposition", `attachment; filename="`+matchAttachmentStem(gameMode, id)+`-ServerLog.log"`)
+	c.Data(http.StatusOK, "text/plain; charset=utf-8", data)
 }
 
 func matchLogUploadHandler(c *gin.Context) {
@@ -44,10 +89,8 @@ func matchLogUploadHandler(c *gin.Context) {
 		return
 	}
 
-	matchIDText := c.Param("id")
-	matchID, err := strconv.ParseInt(matchIDText, 10, 64)
-	if err != nil || matchID <= 0 || strconv.FormatInt(matchID, 10) != matchIDText {
-		abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
+	matchID, valid := matchLogID(c)
+	if !valid {
 		return
 	}
 
@@ -57,8 +100,8 @@ func matchLogUploadHandler(c *gin.Context) {
 		c.AbortWithStatus(http.StatusUnsupportedMediaType)
 		return
 	}
-	if c.Request.ContentLength > maxPublicMatchLogBytes {
-		abortStatusError(c, http.StatusRequestEntityTooLarge, errInvalidPublicMatchLog)
+	if c.Request.ContentLength > maxMatchLogBytes {
+		abortStatusError(c, http.StatusRequestEntityTooLarge, errInvalidMatchLog)
 		return
 	}
 
@@ -78,25 +121,25 @@ func matchLogUploadHandler(c *gin.Context) {
 		return
 	}
 
-	body := http.MaxBytesReader(c.Writer, c.Request.Body, maxPublicMatchLogBytes)
+	body := http.MaxBytesReader(c.Writer, c.Request.Body, maxMatchLogBytes)
 	defer body.Close()
 	data, err := io.ReadAll(body)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		abortStatusError(c, http.StatusRequestEntityTooLarge, errInvalidPublicMatchLog)
+		abortStatusError(c, http.StatusRequestEntityTooLarge, errInvalidMatchLog)
 		return
 	case err != nil:
-		abortStatusError(c, http.StatusBadRequest, errInvalidPublicMatchLog)
+		abortStatusError(c, http.StatusBadRequest, errInvalidMatchLog)
 		return
 	}
 
 	if !utf8.Valid(data) || !nativeMatchLogHeader.Match(bytes.TrimPrefix(data, []byte("\uFEFF"))) {
-		abortStatusError(c, http.StatusBadRequest, errInvalidPublicMatchLog)
+		abortStatusError(c, http.StatusBadRequest, errInvalidMatchLog)
 		return
 	}
 
-	logURL, alreadyPublished, err := publishMatchLog(ctx, matchID, gameMode, data)
+	alreadyStored, err := storeMatchLog(ctx, matchID, gameMode, data)
 	switch {
 	case errors.Is(err, errMatchLogConflict):
 		abortStatusError(c, http.StatusConflict, errMatchLogConflict)
@@ -105,10 +148,10 @@ func matchLogUploadHandler(c *gin.Context) {
 		abortStatusError(c, http.StatusServiceUnavailable, errMatchLogStorage)
 	case err != nil:
 		reportMatchLogDatabaseError(c, err)
-	case alreadyPublished:
-		c.JSON(http.StatusOK, publicMatchLogReceipt{LogURL: logURL})
+	case alreadyStored:
+		c.JSON(http.StatusOK, gin.H{"stored": true})
 	default:
-		c.JSON(http.StatusCreated, publicMatchLogReceipt{LogURL: logURL})
+		c.JSON(http.StatusCreated, gin.H{"stored": true})
 	}
 }
 
@@ -117,29 +160,29 @@ func reportMatchLogDatabaseError(c *gin.Context, err error) {
 	abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
 }
 
-func publishMatchLog(ctx context.Context, matchID int64, gameMode string, data []byte) (string, bool, error) {
+func storeMatchLog(ctx context.Context, matchID int64, gameMode string, data []byte) (bool, error) {
 	digest := fmt.Sprintf("%x", sha256.Sum256(data))
 
 	// Reserve the immutable key before touching storage. Concurrent different
 	// content cannot overwrite it and identical uploads can recover a failed
-	// transfer. Match listings show the URL only once storage has confirmed.
+	// transfer. Match listings signal availability only once storage has confirmed.
 	_, err := db.ExecContext(ctx, `INSERT INTO match_log_v2 (match_id, sha256, byte_size)
 		VALUES (?, ?, ?) ON CONFLICT(match_id) DO NOTHING`, matchID, digest, len(data))
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	var savedDigest string
-	var publishedURL sql.NullString
-	err = db.QueryRowContext(ctx, `SELECT sha256, log_url FROM match_log_v2 WHERE match_id = ?`, matchID).
-		Scan(&savedDigest, &publishedURL)
+	var stored bool
+	err = db.QueryRowContext(ctx, `SELECT sha256, published_at IS NOT NULL FROM match_log_v2 WHERE match_id = ?`, matchID).
+		Scan(&savedDigest, &stored)
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	if savedDigest != digest {
-		return "", false, errMatchLogConflict
+		return false, errMatchLogConflict
 	}
-	if publishedURL.Valid {
-		return publishedURL.String, true, nil
+	if stored {
+		return true, nil
 	}
 
 	objectKey := "match-logs/v2/" + strconv.FormatInt(matchID, 10) + ".log"
@@ -151,19 +194,19 @@ func publishMatchLog(ctx context.Context, matchID int64, gameMode string, data [
 		ContentLength:      aws.Int64(int64(len(data))),
 		ContentType:        aws.String("text/plain; charset=utf-8"),
 		ContentDisposition: aws.String(`attachment; filename="` + filename + `"`),
-		ACL:                types.ObjectCannedACLPublicRead,
+		ACL:                types.ObjectCannedACLPrivate,
 	})
 	if err != nil {
-		return "", false, fmt.Errorf("%w: %w", errMatchLogStorage, err)
+		return false, fmt.Errorf("%w: %w", errMatchLogStorage, err)
 	}
 
-	publicURL := url.URL{Scheme: "https", Host: s3Endpoint, Path: objectKey}
-	logURL := publicURL.String()
+	// Keep the receipt compatible with older databases without recording a public storage link.
+	logURL := "/admin/match-logs/" + strconv.FormatInt(matchID, 10)
 	result, err := db.ExecContext(ctx, `UPDATE match_log_v2 SET log_url = ?, published_at = unixepoch()
 		WHERE match_id = ? AND log_url IS NULL`, logURL, matchID)
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	updated, err := result.RowsAffected()
-	return logURL, updated == 0, err
+	return updated == 0, err
 }

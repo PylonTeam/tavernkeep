@@ -24,7 +24,7 @@ func serverTestRouter(b *serverBrowser) *gin.Engine {
 }
 
 func TestServersEndToEnd(t *testing.T) {
-	// A real local game socket supplies Pylon's three frames. The HTTP
+	// A real local game socket supplies Pylon's status frames. The HTTP
 	// clients see one snapshot and cannot provide a dial target or Steam ID.
 	game, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -42,7 +42,8 @@ func TestServersEndToEnd(t *testing.T) {
 			return
 		}
 		data := append(statusCounts(4, 16), statusFrame(0, statusRoster())...)
-		conn.Write(append(data, statusIdentities(probeAccount, 0, probeAccount+1)...))
+		data = append(data, statusIdentities(probeAccount, 0, probeAccount+1)...)
+		conn.Write(append(data, statusWorld("Düels_42")...))
 	}()
 
 	const avatar = "https://avatars.steamstatic.com/22_medium.jpg"
@@ -60,7 +61,7 @@ func TestServersEndToEnd(t *testing.T) {
 			return probeServer(ctx, game.Addr().String(), version)
 		case "127.0.0.1:7777":
 			n, capacity := 0, 16
-			return serverProbeResult{State: "online", Players: &n, Capacity: &capacity}
+			return serverProbeResult{State: "online", Players: &n, Capacity: &capacity, Details: &serverDetails{WorldName: "Adventure_24"}}
 		case "127.0.0.1:7780":
 			return serverProbeResult{State: "full"}
 		case "127.0.0.1:7778", "127.0.0.1:7779", "127.0.0.1:7776", "127.0.0.1:7781", "127.0.0.1:7792":
@@ -93,6 +94,9 @@ func TestServersEndToEnd(t *testing.T) {
 		t.Fatalf("wrong server totals: %+v", list)
 	}
 	empty, full, duels := list.Servers[0], list.Servers[4], list.Servers[6]
+	if empty.WorldName != "Adventure_24" || duels.WorldName != "Düels_42" || full.WorldName != "" {
+		t.Fatal("only the reporting servers should have a world name")
+	}
 	if empty.Players == nil || *empty.Players != 0 || empty.Match != nil || empty.ModeVerified != nil || full.Players != nil || full.State != "full" {
 		t.Fatalf("unexpected empty/full rows: %+v %+v", empty, full)
 	}
@@ -105,6 +109,9 @@ func TestServersEndToEnd(t *testing.T) {
 
 	var row serverRow
 	get("?id=duels-1", &row)
+	if row.WorldName != duels.WorldName {
+		t.Fatalf("world changed between list and detail: %q", row.WorldName)
+	}
 	if row.CheckedAt != duels.CheckedAt || len(row.RequiredMods) != 2 || row.RequiredMods[0].Hash != "aaaaaaaaaaaa" || row.Match == nil || len(row.Match.Players) != 3 {
 		t.Fatalf("unexpected detail: %+v", row)
 	}
@@ -200,11 +207,15 @@ func TestFailuresNeverRepeatMatchDetails(t *testing.T) {
 	now := time.Now()
 	n, cap := 5, 16
 	sample := serverProbeResult{State: "online", Players: &n, Capacity: &cap, Details: &serverDetails{Mods: []serverMod{{Name: "Duels"}}, Match: &serverMatch{StageID: "playing"}}}
+	sample.Details.WorldName = "Düels_42"
 	row := checkedServer(server, serverRow{}, sample, now)
 	for _, state := range []string{"refused", "timeout", "incompatible", "unavailable", "full", "protected", "rejected"} {
 		t.Run(state, func(t *testing.T) {
 			result := serverProbeResult{State: state}
 			failed := checkedServer(server, row, result, now.Add(serverTTL))
+			if failed.WorldName != "" {
+				t.Fatal("unavailable server repeated a stale world name")
+			}
 			stale := state != "full" && state != "protected" && state != "rejected"
 			if failed.Match != nil || failed.RequiredMods != nil || failed.ModeVerified != nil || failed.Stale != stale || (failed.Players != nil) != stale || *failed.LastSuccessAt != now {
 				t.Fatalf("bad failure handling: %+v", failed)
