@@ -281,9 +281,15 @@ func (a *webAuth) requireAdmin(c *gin.Context) {
 	if c.IsAborted() {
 		return
 	}
-	if s := a.current(c); !c.IsAborted() && s.Role != "admin" {
-		c.AbortWithStatus(http.StatusForbidden)
+	s := a.current(c)
+	if c.IsAborted() {
+		return
 	}
+	if s.Role != "admin" || s.SteamID == nil {
+		c.AbortWithStatus(http.StatusForbidden)
+		return
+	}
+	c.Set("webAdmin", *s.SteamID)
 }
 
 func (a *webAuth) logout(c *gin.Context) {
