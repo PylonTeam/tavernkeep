@@ -1,0 +1,75 @@
+// pylon-host serves the controller socket or runs one independent game unit.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"resin/tavernkeep/internal/gamehost"
+)
+
+func main() {
+	config := flag.String("config", "/etc/pylon/host.json", "operator-owned server definitions")
+	socket := flag.String("socket", "/run/pylon-host/control.sock", "private Unix socket")
+	game := flag.String("game", "", "run one configured game under systemd")
+	flag.Parse()
+	if os.Geteuid() == 0 {
+		log.Fatal("run as an unprivileged service account")
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx, *config, *socket, *game); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run(ctx context.Context, configPath, socket, game string) error {
+	f, err := os.Open(configPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var cfg gamehost.Config
+	dec := json.NewDecoder(f)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("trailing data in host config")
+	}
+	if game != "" {
+		return gamehost.RunGame(ctx, cfg, game)
+	}
+	host, err := gamehost.New(cfg)
+	if err != nil {
+		return err
+	}
+	defer host.Close()
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	if err := os.Chmod(socket, 0660); err != nil {
+		return err
+	}
+
+	srv := &http.Server{Handler: host, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	host.AutoStart()
+	go func() { <-ctx.Done(); srv.Close() }()
+	if err := srv.Serve(listener); err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}

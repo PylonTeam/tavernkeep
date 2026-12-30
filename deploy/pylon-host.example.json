@@ -1,0 +1,27 @@
+{
+  "generator": {
+    "executable": "/usr/bin/dotnet",
+    "dir": "/srv/pylon/generator",
+    "args": ["/srv/pylon/generator/tModLoader.dll"]
+  },
+  "servers": [
+    {
+      "id": "adventure-1",
+      "port": 7777,
+      "worldDir": "/srv/pylon/adventure-1/save/Worlds",
+      "autoStart": false,
+      "allowGeneration": true,
+      "launch": {
+        "executable": "/usr/bin/dotnet",
+        "dir": "/srv/pylon/adventure-1/tml",
+        "args": [
+          "/srv/pylon/adventure-1/tml/tModLoader.dll",
+          "-tmlsavedirectory", "/srv/pylon/adventure-1/save",
+          "-nosteam", "-noupnp",
+          "-official", "/etc/pylon/keys/adventure-1",
+          "-live"
+        ]
+      }
+    }
+  ]
+}

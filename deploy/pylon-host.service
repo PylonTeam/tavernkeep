@@ -1,0 +1,21 @@
+[Unit]
+Description=Pylon dedicated server controller
+After=network.target polkit.service
+
+[Service]
+Type=simple
+User=pylon-host
+Group=pylon-control
+SupplementaryGroups=pylon-worlds
+RuntimeDirectory=pylon-host
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/local/bin/pylon-host -config /etc/pylon/host.json -socket /run/pylon-host/control.sock
+TimeoutStopSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

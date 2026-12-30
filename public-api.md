@@ -69,6 +69,44 @@ times out after two seconds. A received command expires after five seconds
 from submission. Keep both host clocks synchronized. Writes log the admin
 SteamID, server ID, action and HTTP status without the command body.
 
+### Linux host controls (admins only)
+
+`POST /admin/host` uses the same credentialed form, allowed origin and
+current Steam admin check as `/admin/command`. Send the server `id`, an
+`action` below and a JSON object in `payload`. The backend resolves the
+configured server port. The browser never supplies a launch command or path.
+
+| Action | Payload |
+|---|---|
+| `host.read` | `{}` |
+| `host.start`, `host.stop`, `host.restart` | Current `revision` |
+| `host.select` | Current `revision` and an opaque `world` ID |
+| `host.generate` | Current `revision` and `options` with `name`, `seed`, `size`, `difficulty`, `evil` |
+
+Use lowercase values for size (small, medium, large), difficulty (journey,
+classic, expert, master) and evil (random, corruption, crimson). A blank
+seed requests a random seed. On Adventure, Tavernkeep overwrites the name
+with `Adventure_<number>` based on the number of completed PvP Adventure
+matches plus one when generation begins.
+
+Each successful request returns `revision`, `state`, `worlds`, `selected`,
+`canGenerate` and optional `problem` or `nextName`. Each world contains an
+opaque ID, name, size in bytes and modification time in Unix milliseconds.
+The Host tab polls `host.read` every five seconds while visible, more often
+during transitions. States are `stopped`, `starting`, `running`, `stopping`,
+`restarting`, `generating` and `crashed`. Running means the service is active.
+Use a fresh server probe to determine whether players can connect.
+
+The optional admin-only `health` object reports the systemd unit's
+`cpuPercent` (100 per core), `memoryBytes`, `uptimeSeconds` and `restarts`
+(automatic restarts). Missing metrics are omitted. CPU needs two readings
+one to thirty seconds apart for the same invocation. The host samples only
+when queried. No metrics enter server rows or map feeds.
+
+The controller rejects stale revisions with 409. An unconfigured or
+unreachable socket returns 503. Recheck state before retrying a write.
+See the [Linux setup and recovery guide](deploy/README.md).
+
 ### Browser map replays
 
 An official server running updated Pylon and PylonMatch with `-live` sends

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"resin/tavernkeep/internal/gamehost"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -245,6 +246,11 @@ func main() {
 	web.register(r)
 	registerServerLogs(r, web)
 	registerServerCommands(r, web)
+	var host hostClient
+	if socket := os.Getenv("TAVERNKEEP_HOST_SOCKET"); socket != "" {
+		host = gamehost.NewClient(socket)
+	}
+	registerServerHost(r, web, host)
 	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
 	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 	registerLive(r, web)

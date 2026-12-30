@@ -1,0 +1,471 @@
+package gamehost
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"resin/tavernkeep/internal/worldgen"
+)
+
+// Never call the machine's service manager during a unit test.
+type fakeUnit struct {
+	mu       sync.Mutex
+	state    unitStatus
+	actions  []string
+	failStop bool
+}
+
+func (f *fakeUnit) command(_ context.Context, id, op string) (unitStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if op != "show" {
+		f.actions = append(f.actions, op)
+	}
+	switch op {
+	case "start":
+		f.state = unitStatus{state: "running", invocation: fmt.Sprint(len(f.actions))}
+	case "stop":
+		if f.failStop {
+			f.state = unitStatus{state: "crashed", result: "exit-code"}
+		} else {
+			f.state = unitStatus{state: "stopped", result: "success"}
+		}
+	case "show":
+	default:
+		panic("unknown operation")
+	}
+	return f.state, nil
+}
+func (f *fakeUnit) operations() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.actions, ",")
+}
+func stub(h *Host) *fakeUnit {
+	f := &fakeUnit{state: unitStatus{state: "stopped", result: "success"}}
+	h.unit = f.command
+	return f
+}
+
+func fixture(t *testing.T) (*Host, Server) {
+	t.Helper()
+	dir := t.TempDir()
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := l.Addr().(*net.TCPAddr).Port
+	l.Close()
+	s := Server{ID: "test-1", Port: port, WorldDir: dir, InitialWorld: "First.wld", AllowGeneration: true,
+		Launch: worldgen.Host{Executable: filepath.Join(dir, "fixture"), Dir: dir}}
+	for _, name := range []string{"First.wld", "First.twld", "First.wld.bak", "Second world.wld", "hidden.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := New(Config{Generator: &s.Launch, Servers: []Server{s}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub(h)
+	t.Cleanup(h.Close)
+	return h, s
+}
+func (s Server) request(action string, state Status) Request {
+	return Request{Server: s.ID, Port: s.Port, Action: "host." + action, Edit: Edit{Revision: state.Revision}}
+}
+func require(t *testing.T, h *Host, r Request) Status {
+	t.Helper()
+	got, err := h.Apply(r)
+	if err != nil {
+		t.Fatalf("%s: %v", r.Action, err)
+	}
+	return got
+}
+func waitFor(t *testing.T, h *Host, s Server, state string) Status {
+	t.Helper()
+	until := time.Now().Add(15 * time.Second)
+	for {
+		st := require(t, h, s.request("read", Status{}))
+		if st.State == state {
+			return st
+		}
+		if time.Now().After(until) {
+			t.Fatalf("timeout waiting for %s, got %+v", state, st)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestLifecycle(t *testing.T) {
+	h, s := fixture(t)
+	f := stub(h)
+	initial := waitFor(t, h, s, "stopped")
+	if len(initial.Worlds) != 2 || initial.Selected == "" {
+		t.Fatal(initial)
+	}
+	for _, id := range []string{"../other.wld", "First.wld", ""} {
+		r := s.request("select", initial)
+		r.World = id
+		if _, err := h.Apply(r); err == nil {
+			t.Fatalf("accepted %q", id)
+		}
+	}
+	sel := s.request("select", initial)
+	for _, w := range initial.Worlds {
+		if w.Name == "Second world" {
+			sel.World = w.ID
+		}
+	}
+	st := require(t, h, sel)
+	if _, err := h.Apply(s.request("start", initial)); err == nil {
+		t.Fatal("stale start")
+	}
+	require(t, h, s.request("start", st))
+	running := waitFor(t, h, s, "running")
+	if running.State != "running" {
+		t.Fatal(running)
+	}
+	for _, action := range []string{"start", "select", "generate", "shell"} {
+		if _, err := h.Apply(s.request(action, running)); err == nil {
+			t.Fatalf("unexpected %s", action)
+		}
+	}
+	require(t, h, s.request("restart", running))
+	restarted := waitFor(t, h, s, "running")
+	if _, err := h.Apply(s.request("stop", running)); err == nil {
+		t.Fatal("old stop applied to new process")
+	}
+	require(t, h, s.request("stop", restarted))
+	stopped := waitFor(t, h, s, "stopped")
+	if stopped.Problem != "" {
+		t.Fatal(stopped.Problem)
+	}
+	if f.operations() != "start,stop,start,stop" {
+		t.Fatal(f.operations())
+	}
+	h2, err := New(h.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	h2.unit = f.command
+	restored := waitFor(t, h2, s, "stopped")
+	if restored.Selected != st.Selected || restored.Revision == st.Revision {
+		t.Fatal("bad restore", restored)
+	}
+}
+
+func TestGenerationAndRollback(t *testing.T) {
+	h, s := fixture(t)
+	st := waitFor(t, h, s, "stopped")
+	opts := &worldgen.Options{Name: "First", Size: "medium", Difficulty: "expert", Evil: "random"}
+	r := s.request("generate", st)
+	r.Options = opts
+	bad := *opts
+	bad.Name = "../unsafe"
+	r.Options = &bad
+	if _, err := h.Apply(r); err == nil {
+		t.Fatal("accepted unsafe name")
+	}
+	r.Options = opts
+	ready := make(chan struct{})
+	h.generate = func(ctx context.Context, dir string, o worldgen.Options, _ worldgen.Host) error {
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		for _, ext := range []string{".wld", ".twld"} {
+			if err := os.WriteFile(filepath.Join(dir, o.Name+ext), []byte("new"), 0600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	busy := require(t, h, r)
+	if busy.State != "generating" {
+		t.Fatal(busy)
+	}
+	if _, err := h.Apply(s.request("start", busy)); err == nil {
+		t.Fatal("started during world generation")
+	}
+	close(ready)
+	next := waitFor(t, h, s, "stopped")
+	if len(next.Worlds) != 3 || next.Selected == st.Selected || next.Problem != "" {
+		t.Fatal(next)
+	}
+	for _, ext := range []string{".wld", ".twld"} {
+		b, _ := os.ReadFile(filepath.Join(s.WorldDir, "First"+ext))
+		if string(b) != "original" {
+			t.Fatal("lost original", ext)
+		}
+	}
+	back := s.request("select", next)
+	back.World = st.Selected
+	restored := require(t, h, back)
+	h.generate = func(context.Context, string, worldgen.Options, worldgen.Host) error {
+		return errors.New("test generation failure")
+	}
+	r.Revision = restored.Revision
+	require(t, h, r)
+	failed := waitFor(t, h, s, "stopped")
+	if failed.Selected != st.Selected || failed.Problem == "" || len(failed.Worlds) != 3 {
+		t.Fatal(failed)
+	}
+}
+
+func TestSocketAndRaces(t *testing.T) {
+	h, s := fixture(t)
+	f := stub(h)
+	path := filepath.Join(t.TempDir(), "control")
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: h}
+	defer server.Close()
+	go server.Serve(l)
+	client := NewClient(path)
+	read := s.request("read", Status{})
+	st, err := client.Send(context.Background(), read)
+	if err != nil || len(st.Worlds) != 2 {
+		t.Fatal(st, err)
+	}
+	read.Port++
+	if _, err := client.Send(context.Background(), read); err == nil {
+		t.Fatal("wrong port accepted")
+	}
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, err := client.Send(context.Background(), s.request("start", st))
+			results <- err
+		}()
+	}
+	wg.Wait()
+	if (<-results == nil) == (<-results == nil) {
+		t.Fatal("expected exactly one accepted start")
+	}
+	h.Close()
+	if f.operations() != "start" {
+		t.Fatal("controller shut down a game", f.operations())
+	}
+	h2, err := New(h.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	h2.unit = f.command
+	h2.AutoStart()
+	if current := waitFor(t, h2, s, "running"); current.Revision == st.Revision || f.operations() != "start" {
+		t.Fatal("controller lost game", current, f.operations())
+	}
+}
+
+func TestForeignListenerAndSymlinks(t *testing.T) {
+	h, s := fixture(t)
+	if os.Symlink(filepath.Join(s.WorldDir, "First.wld"), filepath.Join(s.WorldDir, "linked.wld")) == nil {
+		st := waitFor(t, h, s, "stopped")
+		if len(st.Worlds) != 2 {
+			t.Fatal("listed symlink")
+		}
+	}
+	l, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", s.Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	if _, err := h.Apply(s.request("start", waitFor(t, h, s, "stopped"))); err == nil {
+		t.Fatal("launched on someone else's listener")
+	}
+}
+
+func TestUnavailableWorldDirectory(t *testing.T) {
+	h, s := fixture(t)
+	if _, err := New(Config{Generator: &worldgen.Host{Executable: "dotnet"}, Servers: []Server{s}}); err == nil {
+		t.Fatal("configured relative executable")
+	}
+	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
+	// A regular file where the generated directory should be prevents scans.
+	if err := os.WriteFile(filepath.Join(s.WorldDir, generated), []byte("block"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	broken := waitFor(t, h, s, "running")
+	if broken.Problem == "" || broken.CanGenerate || broken.Worlds == nil {
+		t.Fatal(broken)
+	}
+	if _, err := h.Apply(s.request("restart", broken)); err == nil {
+		t.Fatal("restart without directory")
+	}
+	require(t, h, s.request("stop", broken))
+	waitFor(t, h, s, "stopped")
+}
+
+func TestFailedSaveBlocksRestart(t *testing.T) {
+	h, s := fixture(t)
+	f := stub(h)
+	f.failStop = true
+	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
+	require(t, h, s.request("restart", waitFor(t, h, s, "running")))
+	st := waitFor(t, h, s, "crashed")
+	if st.Problem == "" || f.operations() != "start,stop" {
+		t.Fatalf("restart after save failure: %+v %v", st, f.operations())
+	}
+}
+
+func TestExternalServiceChanges(t *testing.T) {
+	h, s := fixture(t)
+	f := stub(h)
+	f.state = unitStatus{state: "running", invocation: "old"}
+	old := waitFor(t, h, s, "running")
+	f.state.invocation = "after-crash"
+	if _, err := h.Apply(s.request("stop", old)); err == nil {
+		t.Fatal("stale command affected replacement process")
+	}
+	f.state.state = "starting"
+	st := waitFor(t, h, s, "starting")
+	if _, err := h.Apply(s.request("select", st)); err == nil {
+		t.Fatal("allowed world change during recovery")
+	}
+	require(t, h, s.request("stop", st))
+	waitFor(t, h, s, "stopped")
+	if f.operations() != "stop" {
+		t.Fatal(f.operations())
+	}
+}
+
+func TestRememberedStartup(t *testing.T) {
+	h, s := fixture(t)
+	f := stub(h)
+	h.AutoStart()
+	if f.operations() != "" {
+		t.Fatal("unexpected initial start")
+	}
+	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
+	waitFor(t, h, s, "running")
+	h.Close()
+
+	// Simulate a reboot with all units inactive, then a controller upgrade
+	// with that same unit still active. Only the reboot should launch a game.
+	h2, err := New(h.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	f2 := stub(h2)
+	h2.AutoStart()
+	h2.AutoStart()
+	if f2.operations() != "start" {
+		t.Fatal("expected a single restored game", f2.operations())
+	}
+	require(t, h2, s.request("stop", waitFor(t, h2, s, "running")))
+	waitFor(t, h2, s, "stopped")
+	h2.Close()
+
+	cfg := h.config
+	cfg.Servers[0].AutoStart = true
+	h3, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h3.Close()
+	f3 := stub(h3)
+	h3.AutoStart()
+	if f3.operations() != "" {
+		t.Fatal("explicit stop was overridden by config")
+	}
+}
+
+func TestMissingMountIsIsolated(t *testing.T) {
+	h, s := fixture(t)
+	broken := s
+	broken.ID = "offline"
+	broken.Port = 1
+	broken.WorldDir = filepath.Join(t.TempDir(), "missing")
+	cfg := h.config
+	cfg.Servers = append(cfg.Servers, broken)
+	h2, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h2.Close()
+	stub(h2)
+	if waitFor(t, h2, broken, "stopped").Problem == "" {
+		t.Fatal("missing directory not reported")
+	}
+	if waitFor(t, h2, s, "stopped").Selected == "" {
+		t.Fatal("healthy world inaccessible")
+	}
+}
+
+func TestUnitHealth(t *testing.T) {
+	s := new(instance)
+	u, err := parseUnit("LoadState=loaded\nActiveState=active\nInvocationID=one\nCPUUsageNSec=1000000000\nMemoryCurrent=3000000000\nActiveEnterTimestampMonotonic=500000\nNRestarts=3\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	h := s.health(u, now, 3500000)
+	if h.CPUPercent != nil || *h.UptimeSeconds != 3 || *h.MemoryBytes != 3000000000 || *h.Restarts != 3 {
+		t.Fatal(h)
+	}
+	u.cpu = counter("3500000000")
+	h = s.health(u, now.Add(2*time.Second), 4000000)
+	if h.CPUPercent == nil || *h.CPUPercent != 125 {
+		t.Fatal("wrong utilization", h)
+	}
+	if *s.health(u, now.Add(2100*time.Millisecond), 4050000).CPUPercent != 125 {
+		t.Fatal("rapid poll changed sample")
+	}
+	if s.health(u, now.Add(time.Minute), 4050000).CPUPercent != nil {
+		t.Fatal("stale sample")
+	}
+	s.transition("running", "")
+	if s.health(u, now.Add(65*time.Second), 0).CPUPercent != nil {
+		t.Fatal("reused old process sample")
+	}
+	u, err = parseUnit("LoadState=loaded\nActiveState=active\nCPUUsageNSec=[not set]\nMemoryCurrent=18446744073709551615\n")
+	h = s.health(u, now, 0)
+	if err != nil || h.CPUPercent != nil || h.MemoryBytes != nil || h.UptimeSeconds != nil || h.Restarts != nil {
+		t.Fatal("invalid counters", h, err)
+	}
+	for _, bad := range []string{"", "LoadState=not-found\nActiveState=inactive", "LoadState=loaded\nActiveState=unknown"} {
+		if _, err := parseUnit(bad); err == nil {
+			t.Fatal("accepted invalid status", bad)
+		}
+	}
+	for active, state := range map[string]string{"failed": "crashed", "deactivating": "stopping", "inactive": "stopped", "activating": "starting", "active": "running"} {
+		u, err := parseUnit("LoadState=loaded\nActiveState=" + active)
+		if err != nil || u.state != state {
+			t.Fatal(u, err)
+		}
+	}
+}
+
+func TestGameServiceAllowlist(t *testing.T) {
+	h, s := fixture(t)
+	for _, id := range []string{"--help", "x/y", "*", "unit.service", "a@b", "a\n", ""} {
+		if _, err := systemd(context.Background(), id, "show"); err == nil {
+			t.Fatal("invalid ID accepted", id)
+		}
+	}
+	h.unit = func(context.Context, string, string) (unitStatus, error) {
+		return unitStatus{}, errors.New("manager unavailable")
+	}
+	if _, err := h.Apply(s.request("read", Status{})); err == nil {
+		t.Fatal("assumed stopped while manager offline")
+	}
+}
