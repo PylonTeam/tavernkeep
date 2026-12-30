@@ -95,7 +95,7 @@ func registerServerCommands(r *gin.Engine, auth *webAuth) {
 		// key alone must not receive inventory or game commands.
 		ip := c.ClientIP()
 		ch := byPort[c.Query("port")]
-		if ch == nil || (ip != publicGameHost && !net.ParseIP(ip).IsLoopback()) {
+		if ch == nil || (ip != publicGameHost && ip != publicGameHostV6 && !net.ParseIP(ip).IsLoopback()) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

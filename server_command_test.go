@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,7 +26,7 @@ func TestServerCommandBridge(t *testing.T) {
 	}
 	worker := func(path, port, key, ip, data string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", apiOrigin+"/official/command"+path+"?port="+port, strings.NewReader(data))
-		req.RemoteAddr = ip + ":8123"
+		req.RemoteAddr = net.JoinHostPort(ip, "8123")
 		req.Header.Set("Authorization", "Bearer "+key)
 		return f.send(req, nil, "")
 	}
@@ -48,6 +49,9 @@ func TestServerCommandBridge(t *testing.T) {
 	check(send("adventure-1", "inventory.edit", "[]", webOrigin, f.admin), 400)
 	check(send("adventure-1", "message.send", strings.Repeat("x", 17000), webOrigin, f.admin), 400)
 	check(worker("", "7777", "bad", publicGameHost, ""), 401)
+	check(worker("", "7777", "bad", publicGameHostV6, ""), 401)
+	check(worker("", "7777", testLogKey, "2a01:4f8:13b:2cdc::3", ""), 403)
+	check(worker("", "9999", testLogKey, publicGameHostV6, ""), 403)
 	check(worker("", "7777", testLogKey, "192.0.2.1", ""), 403)
 	check(worker("", "9999", testLogKey, publicGameHost, ""), 403)
 
@@ -56,8 +60,8 @@ func TestServerCommandBridge(t *testing.T) {
 		go func() { out <- send("adventure-1", action, `{"slot":4}`, webOrigin, f.admin) }()
 		return out
 	}
-	poll := func(action string) string {
-		w := worker("", "7777", testLogKey, publicGameHost, "")
+	poll := func(action, ip string) string {
+		w := worker("", "7777", testLogKey, ip, "")
 		check(w, 200)
 		var cmd serverCommand
 		if json.Unmarshal(w.Body.Bytes(), &cmd) != nil || cmd.ID == "" || cmd.Action != action || string(cmd.Payload) != `{"slot":4}` || cmd.Expires <= time.Now().UnixMilli() {
@@ -66,7 +70,7 @@ func TestServerCommandBridge(t *testing.T) {
 		return cmd.ID
 	}
 	browser := request("inventory.edit")
-	id := poll("inventory.edit")
+	id := poll("inventory.edit", publicGameHost)
 	// A simultaneous browser refresh must not cause the pending edit to be lost.
 	refresh := request("game.read")
 	reply := `{"id":"` + id + `","data":{"slots":[]}}`
@@ -80,8 +84,8 @@ func TestServerCommandBridge(t *testing.T) {
 	if got.Body.String() != `{"slots":[]}` {
 		t.Fatal(got.Body.String())
 	}
-	id = poll("game.read")
-	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+id+`","error":"Game unavailable."}`), 204)
+	id = poll("game.read", publicGameHostV6)
+	check(worker("/result", "7777", testLogKey, publicGameHostV6, `{"id":"`+id+`","error":"Game unavailable."}`), 204)
 	got = <-refresh
 	check(got, 409)
 	if !strings.Contains(got.Body.String(), "Game unavailable.") {
