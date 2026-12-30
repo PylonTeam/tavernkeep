@@ -42,6 +42,48 @@ Use `webAuth.requireAdmin` on any admin endpoint. Removing an ID changes that
 user to Player without ending their session. Website roles are independent of
 in-game permissions and grant no database editor access.
 
+### Browser map replays
+
+An official server running updated Pylon and PylonMatch with `-live` sends
+the same `mapReplayToken` (32 lowercase hex digits) in `POST /match/v1`
+and every `PUT /live/v1` during gameplay. Pylon normally samples every 500 ms
+while active and every three seconds while idle.
+The first update also carries `mapReplayStart: true`, retried until accepted.
+These fields sit outside the public `state`. Only the same authenticated
+host and game token can close a recording. Tavernkeep allows five seconds
+for an in-flight update after the match commits. It keeps the active capture
+in memory and requires a start marker and matching gameplay timestamps.
+A restart mid-match cannot publish just the surviving tail as a full replay.
+
+Tavernkeep stores every part privately under `map-replays/v1/` in the
+existing replay bucket. Keep the prefix private. After all parts are stored
+and the 90-second spectator delay has passed, history includes
+`hasMapReplay: true`. `GET /map-replay/v1?id=<match ID>` returns the first
+part as gzip-encoded JSON. Add `&part=<zero-based index>` for another part.
+Malformed parameters return 400. Missing, unreleased and out-of-range
+parts return 404. Storage errors return 503.
+
+Each response contains `world`, `durationMs`, `parts`, and `frames`.
+`durationMs` is the official gameplay interval from start to end, excluding
+the countdown. Frame `at` and the ascending start times in `parts` are integer
+milliseconds from that start, regardless of network arrival time. For a seek,
+choose the last part starting at or before the requested time. Its first
+frame starts at `parts[index]` with a `checkpoint` of base64-encoded gzip
+terrain in the same column-major, little-endian 16-bit layout as the live
+world. Apply each later frame's optional `tiles` pairs in order. Each frame
+has players, markers and outlines. Repeated appearances use `lookRef`, a
+one-based index into the first 4,096 distinct looks encountered in this part.
+The first frame is stamped at zero. The last observed state is held until
+the final frame at `durationMs`, without repeating its tile edits.
+Chat, inventory, logs and admin commands are excluded.
+
+Parts normally cover 15 minutes. A world replacement or size threshold
+starts a new part early. Limits are 40 MiB JSON and 16 MiB gzip per part,
+64 parts, 50,000 incoming frames, 24 hours and 160 MiB compressed capture.
+Oversized, malformed or incomplete recordings (including gaps over 25 seconds)
+are withheld without affecting the match report, native Reese downloads or
+older match history.
+
 ### Live server logs (admins only)
 
 On a dedicated server, Pylon uses `-official` and `-live` to send the file

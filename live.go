@@ -28,12 +28,14 @@ const (
 
 // What one server looks like right now, held in memory only.
 type liveServer struct {
-	delay   *liveDelay // Only the official upload side queues public updates.
-	mu      sync.Mutex
-	at      time.Time
-	state   []byte
-	updated chan struct{} // Closed by the next update.
-	tiles   []byte        // Two bytes per tile, column by column.
+	upload        sync.Mutex // Keep accepted uploads and their replay snapshots in the same order.
+	delay         *liveDelay // Only the official upload side queues public updates.
+	mu            sync.Mutex
+	at            time.Time
+	state         []byte
+	updated       chan struct{} // Closed by the next update.
+	tiles         []byte        // Two bytes per tile, column by column.
+	worldRevision uint64        // Even a same-size replacement needs a new replay checkpoint.
 
 	// Recently changed tiles. The oldest entry is number first.
 	changes [][]byte
@@ -97,6 +99,8 @@ func (f liveFeed) putWorld(c *gin.Context) {
 		abortStatusError(c, http.StatusBadRequest, err)
 		return
 	}
+	s.upload.Lock()
+	defer s.upload.Unlock()
 	c.Status(s.replaceWorld(tiles, compressed))
 }
 
@@ -109,6 +113,7 @@ func (s *liveServer) replaceWorld(tiles, compressed []byte) int {
 		return http.StatusServiceUnavailable
 	}
 	s.zipped, s.tiles = nil, tiles
+	s.worldRevision++
 	s.state, s.at = nil, time.Time{}
 	// Past the number every viewer waits for, so they all load this world.
 	s.first += len(s.changes) + 1
@@ -126,12 +131,25 @@ func (f liveFeed) putState(c *gin.Context) {
 	if s == nil {
 		return
 	}
-	var update liveUpdate
+	var update struct {
+		liveUpdate
+		MapReplayToken string
+		MapReplayStart bool
+	}
 	if err := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxLiveState)).Decode(&update); err != nil {
 		abortStatusError(c, http.StatusBadRequest, err)
 		return
 	}
-	c.Status(s.apply(update))
+	s.upload.Lock()
+	defer s.upload.Unlock()
+	status := s.apply(update.liveUpdate)
+	if status == http.StatusNoContent && update.MapReplayToken != "" {
+		if host, ok := c.Get("official"); ok {
+			// The match tag is outside state, so it never enters either SSE stream.
+			mapRecordings.capture(host.(OfficialIdentity), update.MapReplayToken, update.MapReplayStart, s, update.liveUpdate)
+		}
+	}
+	c.Status(status)
 }
 
 func (s *liveServer) apply(update liveUpdate) int {
