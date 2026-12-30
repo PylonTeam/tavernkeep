@@ -245,7 +245,12 @@ func main() {
 	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 	registerLive(r, web)
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
+	servers.population, err = newPopulationHistory(db)
+	if err != nil {
+		log.Fatalf("initialize population history: %v", err)
+	}
 	go servers.monitor(ctx)
+	servers.population.register(r, web)
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
 	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
 	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)

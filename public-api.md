@@ -159,6 +159,31 @@ parallel checks and a four-second overall deadline. Failed instances
 back off to 30 then 60 seconds. HTTP responses use `no-store`. Refresh
 visible pages about every 15 seconds and stop in the background.
 
+### Population history
+
+`GET /population/v1?id=duels-1&hours=24` returns `{id, hours, samples}`.
+Choose 24 hours (default) or 168 hours. Each sample has `at` (UTC minute
+start in Unix seconds) and `players` (a count, or null for a stale, offline
+or unmeasured server). A measured zero means the server was empty.
+The existing server monitor records one sample per minute in SQLite and
+keeps seven days. There is no backfill during downtime. Skip both null
+values and missing minutes when calculating averages.
+
+### Player activity (admins only)
+
+The public population response contains counts only. Website admins read
+`GET /admin/population/v1/activity?id=duels-1&hours=24` with credentials.
+The response contains `id`, `hours` and up to 100 `events`, newest first.
+The same 24-hour and 168-hour options apply. Each event has an opaque `id`,
+`at` in Unix milliseconds, `action` (`joined` or `left`), `name` and a decimal
+`steamId` string. Activity is private and retained in SQLite for seven days.
+
+Official game servers send individual events as JSON to
+`PUT /population/v1/activity?port=7777` using the official key. Retry the
+same event with the same 32-character lowercase hexadecimal ID. There is
+no backfill from rosters, population changes or log files. A process kill
+can leave a join without a matching leave.
+
 ### Character portraits
 
 `GET /portraits/v1?ids=76561198000000001,76561198000000002` accepts up to

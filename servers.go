@@ -68,9 +68,10 @@ type serverList struct {
 }
 
 type serverBrowser struct {
-	version string
-	avatars *avatarCache
-	probe   func(context.Context, string, string) serverProbeResult
+	version    string
+	avatars    *avatarCache
+	probe      func(context.Context, string, string) serverProbeResult
+	population *populationHistory
 
 	mu         sync.Mutex
 	rows       []serverRow
@@ -159,7 +160,9 @@ func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 // same shared probe and retry intervals as the HTTP handlers.
 func (b *serverBrowser) monitor(ctx context.Context) {
 	for ctx.Err() == nil {
-		b.snapshot(ctx)
+		if rows := b.snapshot(ctx); b.population != nil && rows != nil {
+			b.population.record(ctx, rows, time.Now())
+		}
 		b.mu.Lock()
 		wait := time.Until(b.expires)
 		b.mu.Unlock()
