@@ -159,6 +159,15 @@ parallel checks and a four-second overall deadline. Failed instances
 back off to 30 then 60 seconds. HTTP responses use `no-store`. Refresh
 visible pages about every 15 seconds and stop in the background.
 
+### Character portraits
+
+`GET /portraits/v1?ids=76561198000000001,76561198000000002` accepts up to
+100 comma-separated individual SteamID64s. The response maps decimal ID
+strings to the saved Pylon character's `gender`, `clothingStyle` (Terraria
+skin variant), `hairStyle`, `hairColor`, `skinColor` and `eyeColor`.
+Colors are XNA packed unsigned integers (`0xAABBGGRR`). Missing profiles
+are omitted. The public response excludes gems, equipment and inventory.
+
 ## Live map and chat
 
 Official servers launched with `-live` send what the in-game map shows.
@@ -196,6 +205,10 @@ An `event: denied` closes the stream when the session loses admin access.
   "chat": [{ "at": 1798390421000, "name": "Kite", "team": 3, "text": "nice shot" }]
 }
 ```
+
+Each player may have a server-verified `steamId` string for portraits and
+camera tracking. Treat missing or null IDs as unknown. On older feeds,
+only use a name if it identifies one player unambiguously.
 
 Positions are in tiles. Marker kinds are `spawn`, `bed`, `portal`, `death`,
 `pylon`, `town` and `boss`. `type` is the pylon type or the index of the town

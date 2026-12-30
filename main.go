@@ -246,6 +246,7 @@ func main() {
 	registerLive(r, web)
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
 	go servers.monitor(ctx)
+	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
 	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
 	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 
