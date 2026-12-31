@@ -51,6 +51,8 @@ check 'restart' help res
 check 'completion_test.go' --config completion_t
 check 'completion_test.go' --socket completion_t
 check 'adventure-1 adventure-2 duels-1' status ''
+check 'adventure-1 adventure-2' generate ''
+check '' generate du
 for cmd in status start stop restart worlds select generate logs; do
     check 'adventure-1 adventure-2' "$cmd" adv
 done

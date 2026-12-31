@@ -90,7 +90,7 @@ func TestGenerate(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = a.generate(t.Context(), game, o)
+			err = a.generate(t.Context(), game, o, []server{game})
 			if writes != tc.writes || (err != nil) != (tc.fails != "") || err != nil && !strings.Contains(err.Error(), tc.fails) {
 				t.Fatalf("writes %d, error %v", writes, err)
 			}

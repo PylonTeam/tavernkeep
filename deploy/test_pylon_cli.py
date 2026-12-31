@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 
 
-PORTS = {"adventure-1": 17777, "duels-1": 17791}
+PORTS = {"adventure-1": 17777, "adventure-2": 17778, "duels-1": 17791}
 GAME = "adventure-1"
 FIRST, SECOND, THIRD = "a" * 64, "b" * 64, "c" * 64
 
@@ -30,6 +30,8 @@ class Controller:
                        {"id": FIRST, "name": "Adventure_205", "bytes": 3100000, "updated": 1700000000000},
                        {"id": SECOND, "name": "Adventure_206", "bytes": 3700000, "updated": 1700000060000},
                    ]},
+            "adventure-2": {"state": "running", "revision": "second-revision", "selected": FIRST,
+                            "canGenerate": True, "worlds": [{"id": FIRST, "name": "Adventure_204"}]},
             "duels-1": {"state": "stopped", "revision": "duels-revision", "selected": "",
                         "canGenerate": False, "worlds": []},
         }
@@ -156,6 +158,8 @@ def smoke(binary, root, socket, controller):
     assert not controller.calls, controller.calls
 
     run("generate", GAME, "Adventure_205", ok=False)
+    assert "adventure-2" in run("generate", GAME, "Adventure_204", ok=False)
+    run("generate", "adventure-2", "Adventure_207", ok=False)
     run("generate", "duels-1", "Arena", ok=False)
     output = run("generate", GAME, "Adventure_207", "--evil", "crimson", write="generate",
                  options={"name": "Adventure_207", "size": "atlas", "difficulty": "classic", "evil": "crimson", "seed": ""})

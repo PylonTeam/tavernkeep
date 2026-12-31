@@ -15,6 +15,7 @@ import (
 
 const generateHelp = `pylon generate <server> <name> [options]
 Create and select a new Adventure world while stopped. Existing worlds are kept.
+Use Adventure_<next match number> or enter a custom name. The CLI does not reserve numbers.
   --difficulty  classic, expert, master or journey (default classic)
   --evil        random, corruption or crimson (default random)
   --seed        World seed (default random)
@@ -37,7 +38,7 @@ func worldOptions(args []string) (worldgen.Options, error) {
 	return o, worldgen.Validate(o)
 }
 
-func (a app) generate(ctx context.Context, s server, o worldgen.Options) error {
+func (a app) generate(ctx context.Context, s server, o worldgen.Options, all []server) error {
 	st, err := a.read(ctx, s)
 	if err != nil {
 		return err
@@ -52,8 +53,25 @@ func (a app) generate(ctx context.Context, s server, o worldgen.Options) error {
 		return fmt.Errorf("world generation is not available on %s", s.ID)
 	}
 	// ErkySSC keys characters by world name, so a reused name shares them.
-	if slices.ContainsFunc(st.Worlds, func(w gamehost.World) bool { return w.Name == o.Name }) {
+	sameName := func(w gamehost.World) bool { return w.Name == o.Name }
+	if slices.ContainsFunc(st.Worlds, sameName) {
 		return fmt.Errorf("%s already has a world named %s. Choose another name", s.ID, o.Name)
+	}
+	// Match numbers are shared across Adventure servers. Check current saves
+	// since another slot may have generated a world after controller startup.
+	if strings.HasPrefix(o.Name, "Adventure_") {
+		for _, other := range all {
+			if other.ID == s.ID || !strings.HasPrefix(other.ID, "adventure-") {
+				continue
+			}
+			status, err := a.read(ctx, other)
+			if err != nil {
+				return fmt.Errorf("cannot check worlds on %s: %w", other.ID, err)
+			}
+			if slices.ContainsFunc(status.Worlds, sameName) {
+				return fmt.Errorf("%s already has a world named %s. Choose another name", other.ID, o.Name)
+			}
+		}
 	}
 	reply, err := a.send(ctx, gamehost.Request{Server: s.ID, Port: s.Port, Action: "host.generate",
 		Edit: gamehost.Edit{Revision: st.Revision, Options: &o}})

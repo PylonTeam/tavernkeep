@@ -30,7 +30,9 @@ pylon generate adventure-1 Adventure_209 --difficulty expert --evil crimson --se
 pylon start adventure-1
 ```
 
-The CLI refuses a name already used on that server because ErkySSC shares characters between worlds with the same name. Unlike the website, it does not reserve the next `Adventure_` number. It waits up to 16 minutes. After an interruption, `pylon status <server>` still shows the progress.
+Use `Adventure_<next match number>` or enter a custom name. The CLI checks `Adventure_` names across Adventure servers and rejects any name already used on the target server because ErkySSC shares characters by world name. Only the website reserves numbers, so avoid generating the same number in both places at once.
+
+The CLI waits up to 16 minutes. After an interruption, `pylon status <server>` still shows the progress.
 
 `pylon stop <server>` and `pylon restart <server>` disconnect players. Type the exact server ID at the prompt. Noninteractive use requires a trailing `--yes`. Restart depends on a clean shutdown. The host handles saving, locking and startup preferences.
 

@@ -40,6 +40,7 @@ _pylon() {
                     choices=(--help)
                 else
                     while IFS= read -r id; do
+                        [[ $cmd != generate || $id == adventure-* ]] || continue
                         if [[ $id =~ ^[a-z][a-z0-9-]{0,62}$ ]]; then choices+=("$id"); fi
                     done < <(pylon "${global[@]}" __complete 2>/dev/null)
                 fi ;;

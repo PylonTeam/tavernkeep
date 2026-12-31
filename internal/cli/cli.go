@@ -171,10 +171,11 @@ func (a app) run(ctx context.Context, args []string) error {
 	default:
 		return fmt.Errorf("unknown command %q. Try pylon help", cmd)
 	}
-	list, err := servers(*config)
+	all, err := servers(*config)
 	if err != nil {
 		return err
 	}
+	list := all
 	if len(args) > 0 {
 		i := slices.IndexFunc(list, func(s server) bool { return s.ID == args[0] })
 		if i < 0 {
@@ -212,7 +213,7 @@ func (a app) run(ctx context.Context, args []string) error {
 	case "select":
 		return a.change(ctx, s, cmd, args[1], false)
 	case "generate":
-		return a.generate(ctx, s, options)
+		return a.generate(ctx, s, options, all)
 	default:
 		return a.change(ctx, s, cmd, "", yes)
 	}
