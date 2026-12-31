@@ -177,6 +177,27 @@ func TestWorldSelectionAndCompletion(t *testing.T) {
 	}
 }
 
+func TestGenerationWarningDoesNotFailLifecycle(t *testing.T) {
+	for _, cmd := range []string{"start", "restart", "stop"} {
+		stage, end := cmd+"ing", "running"
+		if cmd == "stop" {
+			stage, end = "stopping", "stopped"
+		}
+		st := gamehost.Status{State: stage, Problem: "Atlas settings unavailable", GenerationOnly: true}
+		a := app{out: io.Discard, errOut: io.Discard, poll: time.Millisecond}
+		a.send = func(_ context.Context, r gamehost.Request) (gamehost.Status, error) {
+			if r.Action != "host.read" {
+				t.Fatal(r.Action)
+			}
+			st.State = end
+			return st, nil
+		}
+		if err := a.wait(t.Context(), game, cmd, "", st); err != nil {
+			t.Fatalf("%s: %v", cmd, err)
+		}
+	}
+}
+
 func TestProgress(t *testing.T) {
 	for _, terminal := range []bool{false, true} {
 		var out, progress strings.Builder

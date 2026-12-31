@@ -16,7 +16,7 @@ func TestAdventureNeedsAssignmentForGenerationOnly(t *testing.T) {
 	cfg, h, _, _ := deploymentFixture(t)
 	adventure, duels := cfg.Servers[1], cfg.Servers[2]
 	st := require(t, h, adventure.request("read", Status{}))
-	if st.CanGenerate || len(st.Worlds) != 1 {
+	if st.CanGenerate || len(st.Worlds) != 1 || !st.GenerationOnly || st.Problem == "" {
 		t.Fatal(st)
 	}
 	selectWorld := adventure.request("select", st)
@@ -31,6 +31,12 @@ func TestAdventureNeedsAssignmentForGenerationOnly(t *testing.T) {
 	}
 	if st := require(t, h, duels.request("read", Status{})); !st.CanGenerate || st.Atlas != nil {
 		t.Fatalf("unmanaged Duels lost vanilla generation: %+v", st)
+	}
+	if err := os.Rename(adventure.WorldDir, adventure.WorldDir+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	if st := require(t, h, adventure.request("read", Status{})); st.GenerationOnly || !strings.Contains(st.Problem, "world directory") {
+		t.Fatalf("missing save directory masked by generation warning: %+v", st)
 	}
 }
 
@@ -51,7 +57,7 @@ func TestInvalidAdventureSettingsBlockGenerationOnly(t *testing.T) {
 				t.Fatal(err)
 			}
 			st := require(t, h, server.request("read", Status{}))
-			if st.CanGenerate || !strings.Contains(st.Problem, tc.problem) || len(st.Worlds) != 1 {
+			if st.CanGenerate || !st.GenerationOnly || !strings.Contains(st.Problem, tc.problem) || len(st.Worlds) != 1 {
 				t.Fatal(st)
 			}
 			r := server.request("generate", st)

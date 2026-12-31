@@ -20,7 +20,7 @@ pylon help select
 
 ## Operate
 
-`pylon select <server> <world-id>` selects an existing save on a stopped server. `pylon start <server>` starts the selected save. The host supplies the port and world. Existing per-instance tModLoader settings such as `/pylon/servers/adventure-1/save/serverconfig.txt` still apply. The CLI does not create worlds or accept world-generation options.
+`pylon select <server> <world-id>` selects an existing save on a stopped server. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`. Leave `world` and `port` commented there. The CLI does not create worlds or accept world-generation options.
 
 `pylon stop <server>` and `pylon restart <server>` disconnect players. Type the exact server ID at the prompt. Noninteractive use requires a trailing `--yes`. Restart depends on a clean shutdown. The host handles saving, locking and startup preferences.
 
@@ -44,7 +44,7 @@ Verify the checksums after transfer. Install the binary as `/usr/local/bin/pylon
 
 ## Access and sync
 
-Install this build when the controller switches to `/pylon/config/host.json`. The CLI reads that file by default and fails if it is unavailable. It never falls back to the previous configuration. Keep the existing CLI in place until the switch.
+The installed CLI and controller use `/pylon/config/host.json`. The CLI fails if it cannot read this file. Deploy both together so generation warnings remain visible in status without interrupting progress for start, stop and restart.
 
 Use an operator account with access to `/pylon/config/host.json`, `/run/pylon-host/control.sock` and the game journal. No permissions are granted by the CLI. The Host tab sees changes on its next refresh. Socket operations bypass website logins and do not add records to the website admin audit history.
 

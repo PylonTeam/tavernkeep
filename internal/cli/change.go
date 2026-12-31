@@ -115,7 +115,7 @@ func (a app) wait(ctx context.Context, s server, cmd, world string, st gamehost.
 	}
 	last := ""
 	for {
-		if st.Problem != "" {
+		if st.Problem != "" && !st.GenerationOnly {
 			return fmt.Errorf("%s: %s Check pylon status %s", s.ID, clean(st.Problem), s.ID)
 		}
 		if st.State == target && (target == "stopped" || st.Stage == "" || st.Stage == "ready") {

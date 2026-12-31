@@ -60,6 +60,7 @@ type Status struct {
 	Worlds         []World            `json:"worlds"`
 	CanGenerate    bool               `json:"canGenerate"`
 	Problem        string             `json:"problem,omitempty"`
+	GenerationOnly bool               `json:"generationOnly,omitempty"`
 }
 
 type Host struct {
@@ -248,10 +249,11 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 			s.packID, s.packDir, s.revision = id, dir, rand.Text()
 		}
 	}
-	if adventure && s.packDir == "" && s.config.AllowGeneration && packProblem == nil {
+	assignmentOK := packProblem == nil
+	if adventure && s.packDir == "" && s.config.AllowGeneration && assignmentOK {
 		packProblem = errors.New("Assign an Adventure package with AtlasGen before generating a world.")
 	}
-	if adventure && s.packDir != "" {
+	if adventure && s.packDir != "" && assignmentOK {
 		w, height, err := worldgen.AtlasGenerationSize(s.packDir)
 		if err == nil {
 			atlas = &Dimensions{w, height}
@@ -283,12 +285,17 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	result.Atlas, result.AdventureFloor = atlas, floor
 	result.Stage = s.startupStage()
 	result.Generation = s.generation
-	if packProblem != nil {
-		result.CanGenerate, result.Problem = false, packProblem.Error()
-	}
 	if scanErr != nil {
 		result.CanGenerate = false
 		result.Problem = "The world directory is unavailable."
+	} else if packProblem != nil {
+		result.CanGenerate = false
+		// Generation settings do not prevent hosting an existing world. Never
+		// replace a real lifecycle failure with the generation warning.
+		if result.Problem == "" {
+			result.Problem = packProblem.Error()
+			result.GenerationOnly = assignmentOK
+		}
 	}
 	return result, nil
 }
