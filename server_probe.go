@@ -24,6 +24,7 @@ const (
 	detailsTag      = "PylonStatus\x02"
 	steamIDsTag     = "PylonStatus\x04"
 	worldNameTag    = "PylonStatus\x05"
+	worldTimeTag    = "PylonStatus\x06"
 	maxWorldPayload = len(worldNameTag) + 1 + 255
 	fullReason      = "\x02\x10CLI.ServerIsFull\x00"
 	maxDetailsBytes = 32 * 1024
@@ -37,9 +38,10 @@ type serverProbeResult struct {
 }
 
 type serverDetails struct {
-	Mods      []serverMod
-	Match     *serverMatch
-	WorldName string
+	Mods             []serverMod
+	Match            *serverMatch
+	WorldName        string
+	WorldGeneratedAt int64
 }
 
 type serverMod struct {
@@ -251,6 +253,13 @@ func readServerDetails(r io.Reader) *serverDetails {
 			details = &serverDetails{}
 		}
 		details.WorldName = name
+		// A timestamp only describes the world named in the preceding frame.
+		payload = readStatusPayload(r, len(worldTimeTag)+8)
+		if stamp, ok := bytes.CutPrefix(payload, []byte(worldTimeTag)); ok && len(stamp) == 8 {
+			if ms := int64(binary.LittleEndian.Uint64(stamp)); ms > 0 && ms <= time.Now().UnixMilli() {
+				details.WorldGeneratedAt = ms
+			}
+		}
 	}
 	return details
 }

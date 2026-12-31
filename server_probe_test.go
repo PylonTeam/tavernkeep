@@ -18,6 +18,8 @@ import (
 const (
 	probeVersion = "tModLoader v2026.10.3.1!2026.10.3"
 	probeAccount = 76561198234567890
+	// Shared with Pylon's TerrariaServerProbeTests.cs.
+	probeWorldTime = "\x17\x00\x00PylonStatus\x06\x7b\x68\xe5\xcf\x8b\x01\x00\x00"
 )
 
 func statusFrame(kind byte, payload []byte) []byte {
@@ -88,6 +90,27 @@ func TestProbeWorldName(t *testing.T) {
 		d := readServerDetails(bytes.NewReader(append(prefix, invalid...)))
 		if d == nil || d.WorldName != "" || d.Match == nil || d.Match.Players[0].SteamID != probeAccount {
 			t.Fatalf("malformed world affected earlier frames: %+v", d)
+		}
+	}
+}
+
+func TestProbeWorldGeneration(t *testing.T) {
+	world := statusWorld("Arenas")
+	if d := readServerDetails(bytes.NewReader([]byte(probeWorldTime))); d != nil {
+		t.Fatal("timestamp without a world")
+	}
+	for _, stamp := range []string{
+		probeWorldTime, "", probeWorldTime[:22], "\x17\x00\x00PylonStatus\x07abcdefgh",
+		"\x17\x00\x00PylonStatus\x06" + strings.Repeat("\xff", 8),
+		"\x17\x00\x00PylonStatus\x06" + strings.Repeat("\x7f", 8),
+	} {
+		d := readServerDetails(iotest.OneByteReader(bytes.NewReader(append(world, stamp...))))
+		var want int64
+		if stamp == probeWorldTime {
+			want = 1700000000123
+		}
+		if d == nil || d.WorldName != "Arenas" || d.WorldGeneratedAt != want {
+			t.Fatalf("timestamp %x: %+v", stamp, d)
 		}
 	}
 }

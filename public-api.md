@@ -313,6 +313,10 @@ An example response from a population-only server looks like this.
 - `worldName` is the loaded tModLoader world name when supplied by Pylon.
   The optional `PylonStatus\x05` frame follows any roster IDs and contains
   the UTF-8 byte length in one byte followed by the name.
+  When available, `worldGeneratedAt` gives its generation time in Unix
+  milliseconds. For a temporary arena this is when the server created
+  the session copy. The optional `PylonStatus\x06` frame follows the name
+  and contains one little-endian signed 64-bit timestamp.
 - `online` can have a null count on a legacy server. A full admission
   rejection is `full` with unknown counts. Other states are `protected`,
   `rejected`, `refused`, `timeout`, `incompatible` and `unavailable`. Keep

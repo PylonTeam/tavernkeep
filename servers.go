@@ -42,21 +42,22 @@ var communityServers = [...]communityServer{
 
 type serverRow struct {
 	communityServer
-	Host           string       `json:"host"`
-	WorldName      string       `json:"worldName,omitempty"`
-	State          string       `json:"state"`
-	Players        *int         `json:"players"`
-	Capacity       *int         `json:"capacity"`
-	CheckedAt      time.Time    `json:"checkedAt"`
-	LastSuccessAt  *time.Time   `json:"lastSuccessAt"`
-	ResponseMS     *int         `json:"responseMs"`
-	Stale          bool         `json:"stale"`
-	ModeVerified   *bool        `json:"modeVerified"`
-	Match          *serverMatch `json:"match"`
-	MatchDelay     int          `json:"matchDelay,omitempty"`
-	MatchCheckedAt *time.Time   `json:"matchCheckedAt,omitempty"`
-	MatchPending   bool         `json:"matchPending,omitempty"`
-	RequiredMods   []serverMod  `json:"requiredMods,omitempty"`
+	Host             string       `json:"host"`
+	WorldName        string       `json:"worldName,omitempty"`
+	WorldGeneratedAt int64        `json:"worldGeneratedAt,omitempty"`
+	State            string       `json:"state"`
+	Players          *int         `json:"players"`
+	Capacity         *int         `json:"capacity"`
+	CheckedAt        time.Time    `json:"checkedAt"`
+	LastSuccessAt    *time.Time   `json:"lastSuccessAt"`
+	ResponseMS       *int         `json:"responseMs"`
+	Stale            bool         `json:"stale"`
+	ModeVerified     *bool        `json:"modeVerified"`
+	Match            *serverMatch `json:"match"`
+	MatchDelay       int          `json:"matchDelay,omitempty"`
+	MatchCheckedAt   *time.Time   `json:"matchCheckedAt,omitempty"`
+	MatchPending     bool         `json:"matchPending,omitempty"`
+	RequiredMods     []serverMod  `json:"requiredMods,omitempty"`
 
 	retryDelay time.Duration
 }
@@ -277,6 +278,7 @@ func checkedServer(server communityServer, old serverRow, result serverProbeResu
 		row.Players, row.Capacity, row.LastSuccessAt = result.Players, result.Capacity, &now
 		if details := result.Details; details != nil {
 			row.WorldName = details.WorldName
+			row.WorldGeneratedAt = details.WorldGeneratedAt
 			if len(details.Mods) == 0 {
 				return row
 			}

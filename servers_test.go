@@ -43,7 +43,8 @@ func TestServersEndToEnd(t *testing.T) {
 		}
 		data := append(statusCounts(4, 16), statusFrame(0, statusRoster())...)
 		data = append(data, statusIdentities(probeAccount, 0, probeAccount+1)...)
-		conn.Write(append(data, statusWorld("Düels_42")...))
+		data = append(data, statusWorld("Düels_42")...)
+		conn.Write(append(data, probeWorldTime...))
 	}()
 
 	const avatar = "https://avatars.steamstatic.com/22_medium.jpg"
@@ -97,6 +98,9 @@ func TestServersEndToEnd(t *testing.T) {
 	if empty.WorldName != "Adventure_24" || duels.WorldName != "Düels_42" || full.WorldName != "" {
 		t.Fatal("only the reporting servers should have a world name")
 	}
+	if duels.WorldGeneratedAt != 1700000000123 || empty.WorldGeneratedAt != 0 || full.WorldGeneratedAt != 0 {
+		t.Fatal("only Duels supplied a generation time")
+	}
 	if empty.Players == nil || *empty.Players != 0 || empty.Match != nil || empty.ModeVerified != nil || full.Players != nil || full.State != "full" {
 		t.Fatalf("unexpected empty/full rows: %+v %+v", empty, full)
 	}
@@ -109,7 +113,7 @@ func TestServersEndToEnd(t *testing.T) {
 
 	var row serverRow
 	get("?id=duels-1", &row)
-	if row.WorldName != duels.WorldName {
+	if row.WorldName != duels.WorldName || row.WorldGeneratedAt != duels.WorldGeneratedAt {
 		t.Fatalf("world changed between list and detail: %q", row.WorldName)
 	}
 	if row.CheckedAt != duels.CheckedAt || len(row.RequiredMods) != 2 || row.RequiredMods[0].Hash != "aaaaaaaaaaaa" || row.Match == nil || len(row.Match.Players) != 3 {
@@ -208,13 +212,14 @@ func TestFailuresNeverRepeatMatchDetails(t *testing.T) {
 	n, cap := 5, 16
 	sample := serverProbeResult{State: "online", Players: &n, Capacity: &cap, Details: &serverDetails{Mods: []serverMod{{Name: "Duels"}}, Match: &serverMatch{StageID: "playing"}}}
 	sample.Details.WorldName = "Düels_42"
+	sample.Details.WorldGeneratedAt = now.Add(-time.Hour).UnixMilli()
 	row := checkedServer(server, serverRow{}, sample, now)
 	for _, state := range []string{"refused", "timeout", "incompatible", "unavailable", "full", "protected", "rejected"} {
 		t.Run(state, func(t *testing.T) {
 			result := serverProbeResult{State: state}
 			failed := checkedServer(server, row, result, now.Add(serverTTL))
-			if failed.WorldName != "" {
-				t.Fatal("unavailable server repeated a stale world name")
+			if failed.WorldName != "" || failed.WorldGeneratedAt != 0 {
+				t.Fatal("unavailable server repeated stale world data")
 			}
 			stale := state != "full" && state != "protected" && state != "rejected"
 			if failed.Match != nil || failed.RequiredMods != nil || failed.ModeVerified != nil || failed.Stale != stale || (failed.Players != nil) != stale || *failed.LastSuccessAt != now {
