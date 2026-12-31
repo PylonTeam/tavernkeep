@@ -77,13 +77,13 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 		return fmt.Errorf("game port %d is in use", s.config.Port)
 	}
 	id := os.Getenv("INVOCATION_ID")
-	output := &startupOutput{report: func(stage string) {
+	output := &startupOutput{report: func(step startupStep) {
 		if id != "" {
 			// Progress is advisory. It must never prevent starting or saving.
-			_ = s.store(progressFile, id+" "+stage)
+			_ = s.store(progressFile, id+" "+step.marker())
 		}
 	}}
-	output.set("preparing")
+	output.set("preparing", "")
 	if err := installAssigned(packRoot, s.config, file); err != nil {
 		return fmt.Errorf("prepare assigned game files: %w", err)
 	}
@@ -96,7 +96,7 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 	cmd.Dir = launch.Dir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if id != "" {
-		output.set("launching")
+		output.set("launching", "")
 		cmd.Stdout = io.MultiWriter(os.Stdout, output)
 		cmd.WaitDelay = 2 * time.Second // a descendant may inherit stdout
 	}

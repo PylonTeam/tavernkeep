@@ -21,13 +21,34 @@ const runnerLiteral = "a path with spaces & $literal"
 
 func TestStartupOutput(t *testing.T) {
 	var stages []string
-	out := startupOutput{report: func(stage string) { stages = append(stages, stage) }}
-	for _, data := range []string{strings.Repeat("x", 10000), "\nFinding Mo", "ds...\r\nConstructing Mods...\nAdding Content: Example\n",
-		"Adding Recipes...\nLoading world data: 1%\nLoading world data: 42%\nSettling liquids 45%\n",
+	out := startupOutput{report: func(step startupStep) { stages = append(stages, step.marker()) }}
+	for _, data := range []string{"Server started" + strings.Repeat(" ", 10000), "\nFinding Mo", "ds...\r\nSandboxing: Atlas v0.1.2\n",
+		"Constructing Mods...\nAdding Content: tModLoader v2026.10.3.1\nResizing...\n",
+		"Configuring Content: PvP Adventure v1.5\nFinalizing Content: Pylon v1.2.3\n",
+		"Adding Recipes...\nLoading world data: 0%\nLoading world data: 4", "2%\nLoading world data: 42%\n",
+		"Loading world data: 1%\nConstructing Mods...\nLoading world data: 100%\nSettling liquids 45%\n",
+		"Settling liquids 101%\nLoading world data: 80%\nSettling liquids 99%\n",
 		"Running engine preload...\nListening on port 1234\nServer started\nFinding Mods...\n"} {
 		out.Write([]byte(data))
 	}
-	if strings.Join(stages, ",") != "mods,content,recipes,world,liquids,engine,listening,ready" {
+	if strings.Join(stages, ",") != "mods Finding mods,mods Sandboxing Atlas v0.1.2,mods Constructing mods,"+
+		"content Adding tModLoader v2026.10.3.1,content Resizing content,content Configuring PvP Adventure v1.5,"+
+		"content Finalizing Pylon v1.2.3,recipes,world 0%,world 42%,world 100%,liquids 45%,liquids 99%,engine,listening,ready" {
+		t.Fatal(stages)
+	}
+}
+
+func TestStartupOutputRejectsUntrustedDetails(t *testing.T) {
+	var stages []string
+	out := startupOutput{report: func(step startupStep) { stages = append(stages, step.marker()) }}
+	for _, line := range []string{
+		"Sandboxing: /srv/secret v1.0", "Adding Content: C:\\secret v1.0", "Adding Content: Pylon\x1b[31m v1.0",
+		"Adding Content: Example", "Adding Content: " + strings.Repeat("A", 60) + " v1.0",
+		"Loading world data: -1%", "Loading world data: 21% /srv/secret", "Settling liquids 101%",
+	} {
+		out.Write([]byte(line + "\n"))
+	}
+	if strings.Join(stages, ",") != "mods,content,world,liquids" {
 		t.Fatal(stages)
 	}
 }
@@ -36,15 +57,52 @@ func TestStartupStageBelongsToCurrentGame(t *testing.T) {
 	h, s := fixture(t)
 	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
 	active := waitFor(t, h, s, "running")
-	for data, want := range map[string]string{"1 world": "world", "0 world": "", "1 ready": "", "1 unknown": ""} {
+	for data, want := range map[string]string{"1 world": "world", "0 world": "", "1 ready": "", "1 unknown": "",
+		"1 content Adding /srv/private v1.0": "", "1 world 101%": "", "1 engine 37%": "",
+		"1 mods Adding Pylon v1.0": "", "1 content Adding Pylon v1.0": "content Adding Pylon v1.0",
+		"1 world 0%": "world 0%", "1 liquids 48%": "liquids 48%", "0 world 80%": "",
+	} {
 		if err := os.WriteFile(filepath.Join(s.WorldDir, progressFile), []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}
 		current := require(t, h, s.request("read", Status{}))
-		if current.Stage != want || current.Revision != active.Revision {
+		got := startupStep{current.Stage, current.StagePercent, current.StageDetail}
+		if got.marker() != want || current.Revision != active.Revision {
 			t.Fatalf("snapshot for %q: %+v", data, current)
 		}
 	}
+}
+
+func TestStartupResetsAcrossRestartAndCrash(t *testing.T) {
+	h, s := fixture(t)
+	unit := stub(h)
+	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
+	active := waitFor(t, h, s, "running")
+	write := func(marker string) Status {
+		t.Helper()
+		if err := h.servers[s.ID].store(progressFile, marker); err != nil {
+			t.Fatal(err)
+		}
+		return require(t, h, s.request("read", Status{}))
+	}
+	if current := write("1 liquids 96%"); current.StagePercent == nil || *current.StagePercent != 96 {
+		t.Fatal(current)
+	}
+	cleared := func(st Status) {
+		t.Helper()
+		if st.Stage != "" || st.StagePercent != nil || st.StageDetail != "" {
+			t.Fatalf("leaked previous startup: %+v", st)
+		}
+	}
+	cleared(require(t, h, s.request("restart", active)))
+	cleared(waitFor(t, h, s, "running"))
+	if current := write("3 mods Sandboxing Atlas v0.1.2"); current.StageDetail != "Sandboxing Atlas v0.1.2" || current.StagePercent != nil {
+		t.Fatal(current)
+	}
+	unit.mu.Lock()
+	unit.state.state = "crashed"
+	unit.mu.Unlock()
+	cleared(waitFor(t, h, s, "crashed"))
 }
 
 // Run only the test executable in a temporary directory. Bound the child
@@ -66,6 +124,9 @@ func TestGameRunnerChild(t *testing.T) {
 	f.WriteString(args[4])
 	f.Close()
 	switch args[0] {
+	case "save":
+		// Exercise the real child stdout pipe and marker writer without tML.
+		os.Stdout.WriteString("Loading world data: 82%\n")
 	case "unexpected":
 		os.Exit(0)
 	case "crash":
@@ -159,12 +220,16 @@ func runFixtureGame(t *testing.T, s Server, save bool) error {
 }
 
 func TestRunGame(t *testing.T) {
+	t.Setenv("INVOCATION_ID", "test-boot")
 	s := runnerServer(t, "save")
 	if err := runFixtureGame(t, s, true); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(s.WorldDir, "saved")); err != nil || string(b) != "complete" {
 		t.Fatal("runner returned before save")
+	}
+	if b, err := os.ReadFile(filepath.Join(s.WorldDir, progressFile)); err != nil || string(b) != "test-boot world 82%\n" {
+		t.Fatalf("missing startup snapshot: %q, %v", b, err)
 	}
 }
 

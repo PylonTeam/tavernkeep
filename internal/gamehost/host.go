@@ -55,6 +55,8 @@ type Status struct {
 	Revision       string             `json:"revision"`
 	State          string             `json:"state"`
 	Stage          string             `json:"stage,omitempty"`
+	StagePercent   *int               `json:"stagePercent,omitempty"`
+	StageDetail    string             `json:"stageDetail,omitempty"`
 	Generation     *worldgen.Progress `json:"generation,omitempty"`
 	Selected       string             `json:"selected"`
 	Worlds         []World            `json:"worlds"`
@@ -283,7 +285,8 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	}
 	result := Status{Health: health, Revision: s.revision, State: s.state, Selected: s.selected, Worlds: list, CanGenerate: s.config.AllowGeneration, Problem: s.problem}
 	result.Atlas, result.AdventureFloor = atlas, floor
-	result.Stage = s.startupStage()
+	startup := s.startup()
+	result.Stage, result.StagePercent, result.StageDetail = startup.stage, startup.percent, startup.detail
 	result.Generation = s.generation
 	if scanErr != nil {
 		result.CanGenerate = false
