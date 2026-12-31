@@ -1,7 +1,7 @@
 # Shared gamemode packages
 
-Use **Servers → Deployments** to stage files once for Adventure, Arenas or
-Duels. **Deploy** assigns the reviewed package to the selected servers.
+Use **Servers → Admin → Mods** to stage files once for Adventure, Arenas or
+Duels. **Review changes** lets operators assign the package to selected servers.
 They pick it up at their next start. Other servers keep their assignments.
 The website never starts, stops or tests games as part of an upload.
 Use **Host** for a separate, deliberate restart.
@@ -46,6 +46,18 @@ Use **Host** for a separate, deliberate restart.
   the game account, which may have access to other games' data and keys.
   Anyone with local control socket access is also a trusted operator.
   File checks do not establish authorship or runtime compatibility.
+
+## Mod Manager
+
+- Click **Enabled** or **Disabled** to stage a change. The controller checks
+  required dependencies and game mode rules. A disabled mod stays in the
+  package along with its settings. Uploading a replacement keeps its state.
+  Legacy imports include only enabled mods. Update the controller and game
+  runners together before staging disabled mods.
+- Open the gear to edit a mod's existing config. The form edits values in
+  the file. Use **Advanced JSON** to add fields or **Upload mod** to add a
+  new config. Keep secrets out of mod configs. Only deployment operators can
+  read their content. JSON checks cannot guarantee a mod accepts every value.
 
 ## Import and operate
 

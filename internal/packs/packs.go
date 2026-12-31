@@ -1,4 +1,4 @@
-// Package packs manages immutable sets of enabled tModLoader mods and their
+// Package packs manages immutable sets of tModLoader mods and their
 // server configs. It never needs a live game's console or access to a world.
 package packs
 
@@ -20,9 +20,25 @@ import (
 )
 
 type Manifest struct {
-	ID      string   `json:"id"`
-	Mods    []Mod    `json:"mods"`
-	Configs []string `json:"configs"`
+	ID           string            `json:"id"`
+	Mods         []Mod             `json:"mods"`
+	Disabled     []Mod             `json:"disabled,omitempty"`
+	Configs      []string          `json:"configs"`
+	ConfigHashes map[string]string `json:"configHashes,omitempty"`
+}
+
+// Toggle changes only the enabled list. The mod and its configs stay in the
+// release, including when a later upload updates a disabled mod.
+type Toggle struct {
+	Mod     string
+	Enabled bool
+}
+
+// Edit applies to a managed release. If the base is a draft, ActiveDir is
+// the original release whose enabled.json we can restore on a round trip.
+type Edit struct {
+	ActiveDir string
+	Toggle    *Toggle
 }
 
 const (
@@ -138,9 +154,34 @@ type file struct {
 	data []byte
 }
 
-// snapshot also accepts a legacy game save as the base. Only copy enabled
-// mods and their JSON configs, ignoring disabled mods, saves and log files.
-func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
+// A release ID includes the exact bytes of enabled.json. Retain the original
+// ordering and formatting whenever a draft restores the same enabled set.
+// The remaining files (including disabled mods) are still hashed verbatim.
+func restoreEnabled(dir string, names []string, list []byte) ([]byte, error) {
+	root, err := openDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if info, err := root.Lstat("Mods"); err != nil || !info.IsDir() {
+		return nil, errors.New("invalid active Mods folder")
+	}
+	original, err := readFile(root, enabled)
+	var active []string
+	if err != nil || json.Unmarshal(jsonBody(original), &active) != nil || active == nil {
+		return nil, errors.New("missing or invalid active Mods/enabled.json")
+	}
+	slices.Sort(active)
+	slices.Sort(names)
+	if slices.Equal(names, active) {
+		return original, nil
+	}
+	return list, nil
+}
+
+// Import only enabled files from a legacy save. In a managed release all
+// .tmods are part of the content ID, even those omitted from enabled.json.
+func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 	var zero Manifest
 	base, err := openDir(baseDir)
 	if err != nil {
@@ -170,6 +211,44 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 		modSet[name] = true
 		paths = append(paths, name+".tmod")
 	}
+	if edit != nil {
+		entries, err := fs.ReadDir(base.FS(), "Mods")
+		if err != nil {
+			return zero, nil, err
+		}
+		for _, entry := range entries {
+			key := entry.Name()
+			if key == "enabled.json" {
+				continue
+			}
+			name, ok := strings.CutSuffix(key, ".tmod")
+			if !ok || !ValidUpload(key) || !entry.Type().IsRegular() {
+				return zero, nil, errors.New("unexpected contents of Mods")
+			}
+			if !modSet[name] {
+				modSet[name] = false
+				paths = append(paths, key)
+			}
+		}
+	}
+	if edit != nil && edit.Toggle != nil {
+		toggle := edit.Toggle
+		current, found := modSet[toggle.Mod]
+		if !found {
+			return zero, nil, errors.New("mod is not in this package")
+		}
+		if current == toggle.Enabled {
+			return zero, nil, errors.New("mod already has the selected state")
+		}
+		modSet[toggle.Mod] = toggle.Enabled
+		if toggle.Enabled {
+			names = append(names, toggle.Mod)
+			slices.Sort(names)
+		} else {
+			names = slices.DeleteFunc(names, func(name string) bool { return name == toggle.Mod })
+		}
+		list, _ = json.Marshal(names)
+	}
 	inputs := map[string]*os.Root{}
 	if uploadDir != "" {
 		src, err := openDir(uploadDir)
@@ -189,7 +268,7 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 			}
 			inputs[key] = src
 			if name, ok := strings.CutSuffix(key, ".tmod"); ok {
-				if !modSet[name] {
+				if _, exists := modSet[name]; !exists {
 					names = append(names, name)
 					paths = append(paths, key)
 					modSet[name] = true
@@ -202,11 +281,17 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 			list, _ = json.Marshal(names)
 		}
 	}
-	if len(names) == 0 || len(names) > 128 {
-		return zero, nil, errors.New("expected 1 to 128 enabled mods")
+	if len(names) == 0 || len(modSet) > 128 {
+		return zero, nil, errors.New("expected at most 128 mods and at least one enabled mod")
+	}
+	if edit != nil && edit.ActiveDir != "" {
+		list, err = restoreEnabled(edit.ActiveDir, names, list)
+		if err != nil {
+			return zero, nil, err
+		}
 	}
 	managed := func(filename string) bool {
-		for _, name := range names {
+		for name := range modSet {
 			if strings.HasPrefix(filename, name+"_") {
 				return true
 			}
@@ -243,7 +328,7 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 		if mod {
 			path = "Mods/" + key
 		} else if !managed(key) {
-			return zero, nil, fmt.Errorf("%s does not belong to an enabled mod", key)
+			return zero, nil, fmt.Errorf("%s does not belong to a mod in this package", key)
 		}
 		src, from := base, path
 		if inputs[key] != nil {
@@ -262,8 +347,12 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 			if err != nil {
 				return zero, nil, fmt.Errorf("%s: %w", key, err)
 			}
-			refs = append(refs, deps...)
-			out.Mods = append(out.Mods, m)
+			if modSet[m.Name] {
+				refs = append(refs, deps...)
+				out.Mods = append(out.Mods, m)
+			} else {
+				out.Disabled = append(out.Disabled, m)
+			}
 		} else {
 			if !validConfig(data) {
 				return zero, nil, fmt.Errorf("%s must be a valid JSON object with unique keys", key)
@@ -276,8 +365,15 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 		return zero, nil, err
 	}
 	h := sha256.New()
+	if len(out.Configs) != 0 {
+		out.ConfigHashes = make(map[string]string, len(out.Configs))
+	}
 	for _, f := range files {
-		fmt.Fprintf(h, "%s %x\n", f.path, sha256.Sum256(f.data))
+		hash := sha256.Sum256(f.data)
+		fmt.Fprintf(h, "%s %x\n", f.path, hash)
+		if name, ok := strings.CutPrefix(f.path, "ModConfigs/"); ok {
+			out.ConfigHashes[name] = hex.EncodeToString(hash[:])
+		}
 	}
 	out.ID = hex.EncodeToString(h.Sum(nil))
 	return out, files, nil
@@ -286,14 +382,14 @@ func snapshot(baseDir, uploadDir string) (Manifest, []file, error) {
 // A release contains exactly the files selected for deployment. Unlike an
 // import from a game save, reject extra files before handing it to tML.
 func verified(dir, id string) ([]file, error) {
-	m, files, err := snapshot(dir, "")
+	m, files, err := snapshot(dir, "", &Edit{})
 	if err != nil {
 		return nil, err
 	}
 	if m.ID != id {
 		return nil, errors.New("package integrity check failed")
 	}
-	for name, count := range map[string]int{"Mods": len(m.Mods) + 1, "ModConfigs": len(m.Configs)} {
+	for name, count := range map[string]int{"Mods": len(m.Mods) + len(m.Disabled) + 1, "ModConfigs": len(m.Configs)} {
 		entries, err := os.ReadDir(filepath.Join(dir, name))
 		if err != nil || len(entries) != count {
 			return nil, fmt.Errorf("unexpected contents of %s", name)
@@ -307,10 +403,37 @@ func Verify(dir, id string) error {
 	return err
 }
 
+// Config reads only a validated config from the exact immutable release.
+// Keep its original JSON text so large numbers and whitespace survive edits.
+func Config(dir, id, name string) (string, error) {
+	if !ValidUpload(name) || !configName.MatchString(name) {
+		return "", errors.New("invalid config filename")
+	}
+	files, err := verified(dir, id)
+	if err != nil {
+		return "", err
+	}
+	for _, f := range files {
+		if f.path == "ModConfigs/"+name {
+			return strings.TrimPrefix(string(f.data), "\ufeff"), nil
+		}
+	}
+	return "", errors.New("config is not in this package")
+}
+
 // Build overlays flat uploads on a base into a fresh private staging directory.
 // An empty uploadDir imports the current enabled files without modification.
 func Build(baseDir, uploadDir, dest string) (Manifest, error) {
-	m, files, err := snapshot(baseDir, uploadDir)
+	return build(baseDir, uploadDir, dest, nil)
+}
+
+// Stage starts from an already verified release, retaining disabled files.
+func Stage(baseDir, uploadDir, dest string, edit Edit) (Manifest, error) {
+	return build(baseDir, uploadDir, dest, &edit)
+}
+
+func build(baseDir, uploadDir, dest string, edit *Edit) (Manifest, error) {
+	m, files, err := snapshot(baseDir, uploadDir, edit)
 	if err != nil {
 		return Manifest{}, err
 	}

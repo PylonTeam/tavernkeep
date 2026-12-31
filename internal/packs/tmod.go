@@ -17,9 +17,10 @@ import (
 )
 
 type Mod struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-	Hash    string `json:"hash"` // The embedded tML checksum used by PylonStatus.
+	Name       string   `json:"name"`
+	Version    string   `json:"version"`
+	Hash       string   `json:"hash"` // The embedded tML checksum used by PylonStatus.
+	RequiredBy []string `json:"requiredBy,omitempty"`
 }
 
 type dependency struct {
@@ -192,23 +193,26 @@ func version(s string) ([4]int, bool) {
 }
 
 func checkDependencies(mods []Mod, refs []dependency) error {
-	found := map[string]string{}
-	for _, m := range mods {
-		found[m.Name] = m.Version
+	found := map[string]*Mod{}
+	for i := range mods {
+		found[mods[i].Name] = &mods[i]
 	}
 	for _, r := range refs {
-		v, ok := found[r.name]
+		mod, ok := found[r.name]
 		if !ok {
 			if r.optional {
 				continue
 			}
 			return fmt.Errorf("%s requires %s", r.from, r.name)
 		}
+		if !r.optional && !slices.Contains(mod.RequiredBy, r.from) {
+			mod.RequiredBy = append(mod.RequiredBy, r.from)
+		}
 		if r.target != "" {
-			got, _ := version(v)
+			got, _ := version(mod.Version)
 			want, _ := version(r.target)
 			if got[0] != want[0] || slices.Compare(got[:], want[:]) < 0 {
-				return fmt.Errorf("%s requires %s %s or newer within the same major version, found %s", r.from, r.name, r.target, v)
+				return fmt.Errorf("%s requires %s %s or newer within the same major version, found %s", r.from, r.name, r.target, mod.Version)
 			}
 		}
 	}

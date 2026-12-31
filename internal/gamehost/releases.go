@@ -40,6 +40,13 @@ type Deployment struct {
 	Servers   []Assignment    `json:"servers"`
 	History   []Audit         `json:"history"`
 	CanDeploy bool            `json:"canDeploy"`
+	Config    *ModConfig      `json:"config,omitempty"`
+}
+
+// Config text is returned only for an explicit, revision-checked read.
+type ModConfig struct {
+	Name string `json:"name"`
+	Raw  string `json:"raw"`
 }
 
 type Assignment struct {
@@ -58,6 +65,13 @@ type releaseIndex struct {
 	Staged   string            `json:"staged,omitempty"`
 	Assigned map[string]string `json:"assigned"`
 	History  []Audit           `json:"history"`
+}
+
+func (idx *releaseIndex) selected() string {
+	if idx.Staged != "" {
+		return idx.Staged
+	}
+	return idx.Active
 }
 
 var validRelease = regexp.MustCompile("^[a-f0-9]{64}$")
@@ -216,14 +230,14 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 	return view, nil
 }
 
-func publish(dir, base, upload, mode string) (string, error) {
+func publish(dir, base string, d change) (string, error) {
 	parent := filepath.Join(dir, "releases")
 	if err := os.MkdirAll(parent, 0750); err != nil {
 		return "", err
 	}
 	pending := filepath.Join(parent, ".building-"+rand.Text())
 	defer os.RemoveAll(pending)
-	m, err := packs.Build(base, upload, pending)
+	m, err := packs.Stage(base, d.upload, pending, d.edit)
 	if err != nil {
 		return "", err
 	}
@@ -232,14 +246,14 @@ func publish(dir, base, upload, mode string) (string, error) {
 	}
 	for key, modName := range map[string]string{"adventure": "PvPAdventure", "duels": "Duels", "arenas": "PvPArenas"} {
 		present := slices.ContainsFunc(m.Mods, func(mod packs.Mod) bool { return mod.Name == modName })
-		if key == mode && !present {
+		if key == d.mode && !present {
 			return "", fmt.Errorf("missing required mod %s", modName)
 		}
-		if key != mode && present {
+		if key != d.mode && present {
 			return "", fmt.Errorf("%s belongs to a different gamemode", modName)
 		}
 	}
-	if mode == "adventure" {
+	if d.mode == "adventure" {
 		if !slices.ContainsFunc(m.Mods, func(mod packs.Mod) bool { return mod.Name == "AtlasGen" }) {
 			return "", errors.New("missing required mod AtlasGen")
 		}

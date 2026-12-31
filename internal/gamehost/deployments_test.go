@@ -34,7 +34,7 @@ func fixtureMod(name string) []byte {
 	return append(binary.LittleEndian.AppendUint32(append(header, make([]byte, 256)...), uint32(len(body))), body...)
 }
 
-func form(t *testing.T, action, revision string, files map[string][]byte, targets ...string) (string, io.Reader) {
+func form(t *testing.T, action, revision string, files map[string][]byte, fields map[string]string, targets ...string) (string, io.Reader) {
 	t.Helper()
 	buf := new(bytes.Buffer)
 	m := multipart.NewWriter(buf)
@@ -43,6 +43,11 @@ func form(t *testing.T, action, revision string, files map[string][]byte, target
 			if err := m.WriteField(key, value); err != nil {
 				t.Fatal(err)
 			}
+		}
+	}
+	for key, value := range fields {
+		if err := m.WriteField(key, value); err != nil {
+			t.Fatal(err)
 		}
 	}
 	for _, s := range targets {
@@ -65,7 +70,8 @@ func form(t *testing.T, action, revision string, files map[string][]byte, target
 	return m.FormDataContentType(), buf
 }
 
-func TestDeploymentLifecycle(t *testing.T) {
+func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
+	t.Helper()
 	root := t.TempDir()
 	cfg := Config{PackRoot: t.TempDir(), Generator: &worldgen.Host{Dir: root, Executable: filepath.Join(root, "unused")}}
 	for i, id := range []string{"adventure-1", "adventure-2", "duels-1"} {
@@ -86,21 +92,28 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer host.Close()
+	t.Cleanup(host.Close)
 	fake := stub(host)
 	// Run the real streaming transport against an isolated loopback listener.
 	server := httptest.NewServer(host)
-	defer server.Close()
+	t.Cleanup(server.Close)
 	client := Client{http: &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}}}}
+	return cfg, host, fake, client
+}
+
+func TestDeploymentLifecycle(t *testing.T) {
+	cfg, host, fake, client := deploymentFixture(t)
+	root := cfg.Generator.Dir
+	var err error
 	ctx := context.Background()
 	send := func(code int, actor, action, revision string, files map[string][]byte, targets ...string) Deployment {
 		t.Helper()
 		var body io.Reader
 		var content string
 		if action != "" {
-			content, body = form(t, action, revision, files, targets...)
+			content, body = form(t, action, revision, files, nil, targets...)
 		}
 		view, got, err := client.Deploy(ctx, "adventure", actor, content, body)
 		if got != code || (err == nil) != (code == 200) {
@@ -203,5 +216,112 @@ func TestDeploymentLifecycle(t *testing.T) {
 	}
 	if contents, _ := json.Marshal(g.History); strings.Contains(string(contents), "WorldWidth") {
 		t.Fatal("raw file in history")
+	}
+}
+
+func TestDeploymentModAndConfigEdits(t *testing.T) {
+	cfg, _, fake, client := deploymentFixture(t)
+	send := func(code int, action, revision string, fields map[string]string, files map[string][]byte, targets ...string) Deployment {
+		t.Helper()
+		actor := "76561198000000001"
+		if action == "init" {
+			actor = ""
+		}
+		content, body := form(t, action, revision, files, fields, targets...)
+		view, got, err := client.Deploy(context.Background(), "adventure", actor, content, body)
+		if got != code || (err == nil) != (code == 200) {
+			t.Fatalf("action %q expected %d, got %d: %v", action, code, got, err)
+		}
+		if action != "config" && view.Config != nil {
+			t.Fatal("config leaked into mutation response")
+		}
+		return view
+	}
+	const config = "Tool_Options.json"
+	original := `{"private":9007199254740993}`
+	read := map[string]string{"name": config}
+	disable := map[string]string{"mod": "Tool", "enabled": "false"}
+	enable := map[string]string{"mod": "Tool", "enabled": "true"}
+	a := send(200, "init", "", nil, map[string][]byte{
+		"PvPAdventure.tmod": fixtureMod("PvPAdventure"),
+		"AtlasGen.tmod":     fixtureMod("AtlasGen"), "AtlasGen_WorldConfig.json": []byte("{}"),
+		"Tool.tmod": fixtureMod("Tool"), config: []byte(original),
+	})
+	for _, name := range []string{"PvPAdventure", "AtlasGen", "Unknown"} {
+		send(409, "toggle", a.Revision, map[string]string{"mod": name, "enabled": "false"}, nil)
+	}
+	send(400, "toggle", a.Revision, map[string]string{"mod": "Tool"}, nil)
+	send(400, "toggle", a.Revision, map[string]string{"mod": "Tool", "enabled": "yes"}, nil)
+	send(400, "toggle", a.Revision, disable, map[string][]byte{config: []byte("{}")})
+	send(400, "config", a.Revision, map[string]string{"name": "../" + config}, nil)
+	send(400, "config", a.Revision, map[string]string{"name": "Tool.tmod"}, nil)
+	send(400, "config", a.Revision, map[string]string{"name": config, "revision": a.Revision}, nil)
+	send(400, "discard", a.Revision, read, nil)
+	send(409, "config", a.Revision, map[string]string{"name": "Tool_Absent.json"}, nil)
+	v := send(200, "config", a.Revision, read, nil)
+	if v.Config == nil || v.Config.Name != config || v.Config.Raw != original || v.Revision != a.Revision || len(v.History) != 1 {
+		t.Fatal("unexpected active config read")
+	}
+	b := send(200, "toggle", a.Revision, disable, nil)
+	if b.Active.ID != a.Active.ID || b.Staged == nil || len(b.Staged.Disabled) != 1 || b.Staged.Disabled[0].Name != "Tool" ||
+		b.History[0].Action != "disable" || b.History[0].Files[0] != "Tool.tmod" || len(b.History) != 2 {
+		t.Fatal(b)
+	}
+	send(409, "config", a.Revision, read, nil)
+	send(409, "toggle", a.Revision, enable, nil)
+	c := send(200, "toggle", b.Revision, enable, nil)
+	if c.Staged != nil || c.Active.ID != a.Active.ID || c.History[0].Action != "enable" {
+		t.Fatal(c)
+	}
+	d := send(200, "toggle", c.Revision, disable, nil)
+	// Escaping this valid JSON text for transport expands it beyond 4 MiB.
+	edited := `{"private":"` + strings.Repeat("<", 800000) + `"}`
+	e := send(200, "stage", d.Revision, nil, map[string][]byte{config: []byte(edited)})
+	if len(a.Active.ConfigHashes[config]) != 64 || e.Staged.ConfigHashes[config] == a.Active.ConfigHashes[config] ||
+		e.Staged.ConfigHashes["AtlasGen_WorldConfig.json"] != a.Active.ConfigHashes["AtlasGen_WorldConfig.json"] {
+		t.Fatal("inconsistent config hashes")
+	}
+	v = send(200, "config", e.Revision, read, nil)
+	if v.Config == nil || v.Config.Raw != edited || v.Revision != e.Revision || len(v.History) != len(e.History) {
+		t.Fatal("staged config read changed revision, history or contents")
+	}
+	f := send(200, "deploy", e.Revision, nil, nil, cfg.Servers[0].ID)
+	if len(f.Active.Disabled) != 1 || len(f.Servers[0].Assigned.Disabled) != 1 || len(f.Servers[1].Assigned.Disabled) != 0 {
+		t.Fatal("unexpected assignments", f)
+	}
+	if err := installAssigned(cfg.PackRoot, cfg.Servers[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	status, _, err := client.Deploy(context.Background(), "adventure", "76561198000000001", "", nil)
+	if err != nil || status.Config != nil || status.Servers[0].Installed == nil || len(status.Servers[0].Installed.Disabled) != 1 {
+		t.Fatal("unexpected overview", err)
+	}
+	if data, err := json.Marshal(status); err != nil || bytes.Contains(data, []byte("private")) || fake.operations() != "" {
+		t.Fatal("config leaked or server interrupted")
+	}
+
+	// A new mod that is then disabled still changes the inventory. Keep it
+	// in the draft until discarded, even when enabled.json matches active.
+	add := map[string][]byte{"Accessory.tmod": fixtureMod("Accessory")}
+	off := map[string]string{"mod": "Accessory", "enabled": "false"}
+	on := map[string]string{"mod": "Accessory", "enabled": "true"}
+	added := send(200, "stage", f.Revision, nil, add)
+	hidden := send(200, "toggle", added.Revision, off, nil)
+	if hidden.Staged == nil || len(hidden.Staged.Disabled) != 2 || hidden.Staged.ID == f.Active.ID {
+		t.Fatal("disabled addition lost from draft")
+	}
+	discarded := send(200, "discard", hidden.Revision, nil, nil)
+	if discarded.Staged != nil || discarded.Active.ID != f.Active.ID {
+		t.Fatal("disabled-only draft was not discarded")
+	}
+
+	// Upload appends Accessory after PvPAdventure, creating an unsorted list.
+	// Re-enabling the mod must recover the exact active content ID.
+	added = send(200, "stage", discarded.Revision, nil, add)
+	deployed := send(200, "deploy", added.Revision, nil, nil, cfg.Servers[0].ID)
+	hidden = send(200, "toggle", deployed.Revision, off, nil)
+	reverted := send(200, "toggle", hidden.Revision, on, nil)
+	if reverted.Staged != nil || reverted.Active.ID != deployed.Active.ID {
+		t.Fatal("toggle left a draft that only differs in enabled.json order")
 	}
 }

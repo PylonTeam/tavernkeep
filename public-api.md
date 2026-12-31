@@ -132,6 +132,12 @@ when the game reports one. Compare the first 12 hex digits with the probe.
 `POST /admin/deployments` additionally requires membership in the operator's
 `secret/deploy_steam_ids.txt`. Send multipart fields `mode`, `revision` and
 `action`. For `stage`, repeat `files` with flat .tmod or mod config JSON names.
+For `toggle`, send `mod` and `enabled` (`true` or `false`). Packs report
+enabled `mods`, optional `disabled`, `configs` and optional `configHashes` by
+filename. New manifests can include `requiredBy` on individual mods.
+For `config`, send `name` with the exact config filename. This operator-only
+read returns the current deployment plus `config: {name, raw}`. Preserve the
+JSON text and upload edits as a file with `stage` and the reviewed revision.
 For `deploy`, repeat `targets` with distinct server IDs of the same mode.
 `discard` clears the draft. The response has the GET shape. Stale revisions
 return 409. Never automatically retry a write. No action restarts a game.

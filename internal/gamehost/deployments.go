@@ -24,6 +24,8 @@ const UploadLimit = 129 << 20 // 128 MiB plus multipart headers
 type change struct {
 	mode, action, revision, upload string
 	targets, files                 []string
+	edit                           packs.Edit
+	config                         string
 }
 
 // Stream into a private directory. Use the raw filename so traversal attempts
@@ -34,6 +36,7 @@ func (d *change) read(r *http.Request) error {
 		return errors.New("Expected a multipart upload.")
 	}
 	fields := map[string]bool{}
+	var mod, enabled string
 	remaining := int64(128 << 20)
 	for n := 0; ; n++ {
 		p, err := reader.NextPart()
@@ -71,8 +74,12 @@ func (d *change) read(r *http.Request) error {
 			d.files = append(d.files, name)
 			continue
 		}
-		v, err := io.ReadAll(io.LimitReader(p, 129))
-		if err != nil || len(v) == 0 || len(v) > 128 || params["filename"] != "" || (key != "targets" && fields[key]) {
+		limit := 128
+		if key == "name" {
+			limit = 160 // Config filenames use the same limit as file uploads.
+		}
+		v, err := io.ReadAll(io.LimitReader(p, int64(limit+1)))
+		if err != nil || len(v) == 0 || len(v) > limit || params["filename"] != "" || (key != "targets" && fields[key]) {
 			return errors.New("Invalid deployment fields.")
 		}
 		fields[key] = true
@@ -85,12 +92,29 @@ func (d *change) read(r *http.Request) error {
 			d.revision = string(v)
 		case "targets":
 			d.targets = append(d.targets, string(v))
+		case "mod":
+			mod = string(v)
+		case "enabled":
+			enabled = string(v)
+		case "name":
+			d.config = string(v)
 		default:
 			return errors.New("Unknown deployment field.")
 		}
 	}
 	if (d.action == "stage" || d.action == "init") != (len(d.files) > 0) || (d.action == "deploy") != (len(d.targets) > 0) {
 		return errors.New("Choose files to stage or servers to deploy to.")
+	}
+	if d.action == "toggle" {
+		if !packs.ValidUpload(mod+".tmod") || (enabled != "true" && enabled != "false") {
+			return errors.New("Choose a mod and its enabled state.")
+		}
+		d.edit.Toggle = &packs.Toggle{Mod: mod, Enabled: enabled == "true"}
+	} else if mod != "" || enabled != "" {
+		return errors.New("Unexpected mod fields.")
+	}
+	if (d.action == "config") != (d.config != "") || d.config != "" && (!packs.ValidUpload(d.config) || !strings.HasSuffix(d.config, ".json")) {
+		return errors.New("Choose a valid config filename.")
 	}
 	return nil
 }
@@ -163,9 +187,11 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 			fail(409, errors.New("The package changed. Refresh before trying again."))
 			return
 		}
-		if err = h.updateRelease(dir, &index, d, actor); err != nil {
-			fail(409, err)
-			return
+		if d.action != "config" {
+			if err = h.updateRelease(dir, &index, d, actor); err != nil {
+				fail(409, err)
+				return
+			}
 		}
 	}
 	view, err := h.overview(d.mode, dir, index)
@@ -173,18 +199,24 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 		fail(503, err)
 		return
 	}
+	if d.action == "config" {
+		id := index.selected()
+		raw, err := packs.Config(releaseDir(dir, id), id, d.config)
+		if err != nil {
+			fail(409, err)
+			return
+		}
+		view.Config = &ModConfig{Name: d.config, Raw: raw}
+	}
 	json.NewEncoder(w).Encode(view)
 }
 
 func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor string) error {
 	destination := dir
-	selected := idx.Staged
-	if selected == "" {
-		selected = idx.Active
-	}
+	selected := idx.selected()
 	entry := Audit{At: time.Now().UnixMilli(), Actor: actor, Action: d.action, Targets: []string{}, Files: d.files}
 	switch d.action {
-	case "init", "stage":
+	case "init", "stage", "toggle":
 		base := releaseDir(dir, selected)
 		if d.action == "init" {
 			// Publish the first release and index together. A failed import
@@ -210,7 +242,17 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		} else if err := packs.Verify(base, selected); err != nil {
 			return err
 		}
-		id, err := publish(dir, base, d.upload, d.mode)
+		if idx.Staged != "" {
+			d.edit.ActiveDir = releaseDir(dir, idx.Active)
+		}
+		if toggle := d.edit.Toggle; toggle != nil {
+			entry.Action = "disable"
+			if toggle.Enabled {
+				entry.Action = "enable"
+			}
+			entry.Files = []string{toggle.Mod + ".tmod"}
+		}
+		id, err := publish(dir, base, d)
 		if err != nil {
 			return err
 		}
@@ -232,6 +274,9 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 				return errors.New("The uploaded files are already in this package.")
 			}
 			idx.Staged = id
+			if id == idx.Active {
+				idx.Staged = ""
+			}
 			entry.Result = "staged"
 		}
 	case "discard":
@@ -306,7 +351,8 @@ func (c Client) Deploy(ctx context.Context, mode, actor, contentType string, bod
 		return view, 503, ErrUnavailable
 	}
 	defer res.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(res.Body, 4<<20))
+	// A 1 MiB config can expand sixfold through JSON escaping.
+	dec := json.NewDecoder(io.LimitReader(res.Body, 12<<20))
 	if res.StatusCode != 200 {
 		var response struct{ Error string }
 		if dec.Decode(&response) != nil || response.Error == "" {
