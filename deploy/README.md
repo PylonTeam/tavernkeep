@@ -5,7 +5,10 @@ worlds and listens on a private Unix socket for admin requests from Tavernkeep.
 An independent [systemd template](pylon-game@.service) runs each configured
 game. For example, `pylon-game@adventure-1.service` starts the same binary with
 `-game adventure-1`. Its only game child has a console pipe for saving on exit.
-Upgrading Tavernkeep or restarting the controller leaves running game units alone.
+Assign mod updates for the next game start with the [deployment CLI](deployments.md).
+Keep stop and restart commands separate from deployments. Replacing the shared
+runner can cause automatic service restarts, and a backend restart interrupts
+in-memory map recording.
 
 The [example](pylon-host.example.json) puts each game under `/pylon/servers/<id>/`.
 Games can [share a read-only build](shared-runtime.md) from
@@ -21,9 +24,14 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
 
 1. Build on Linux from the repository root with
    `CGO_ENABLED=0 go build -o pylon-host ./cmd/pylon-host`. Install the binary
-   as root-owned `/usr/local/bin/pylon-host`. When upgrading, replace the file
-   atomically and restart just the controller. An existing game picks up the
-   new runner at its next game start.
+   as root-owned `/usr/local/bin/pylon-host` on first setup. For the production
+   layout, install the game service exclusion and `pylon-publish` from
+   PylonInfrastructure as described in its `docs/operations.md`. Use
+   `sudo pylon-publish pylon-host ./pylon-host "$HOST_SHA256"` for upgrades
+   and `sudo pylon-publish tavernkeep ./tavernkeep "$API_SHA256"` for backend
+   uploads. Use the expected SHA-256 from each build. These commands require
+   downtime, retain the previous binary and leave service activation to the
+   operator. If a game is busy, defer publication until maintenance.
 2. Use separate unprivileged service accounts with writable home directories.
    Keep the units, config, binary and authorization rule operator-owned.
    Grant the Tavernkeep service `SupplementaryGroups=pylon-control` for the

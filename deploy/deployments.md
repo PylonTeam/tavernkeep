@@ -2,9 +2,9 @@
 
 Use **Servers → Admin → Mods** to stage files once for Adventure, Arenas or
 Duels. **Review changes** lets operators assign the package to selected servers.
-They pick it up at their next start. Other servers keep their assignments.
-The website never starts, stops or tests games as part of an upload.
-Use **Host** for a separate, deliberate restart.
+Each selected server loads its package on its next start. Other servers keep
+their assignments. Website and CLI deployments leave running games online
+and stopped servers stopped.
 
 ## Before enabling uploads
 
@@ -127,9 +127,10 @@ python deploy/deploy.py --ssh games deploy adventure --targets adventure-1
 - Use `--targets adventure-1 adventure-3` or `--all` for a deployment. Once
   assigned, the draft becomes active for future edits. Deploy again without a
   draft to bring other slots up to that active package.
-- Only the CLI's explicit `--restart` requests immediate restarts of selected
-  running games. This disconnects players without a countdown. Stopped slots
-  stay stopped. Check Host and the game probe before calling a restart complete.
+- Remove `--restart` from older scripts. The CLI rejects that option before
+  contacting the controller or changing any assignments. Check `status` to
+  compare each server's installed release with the one assigned for its next
+  start. Schedule any restart separately in **Host** between matches.
 - The runner verifies the assigned snapshot under the world lock, backs up
   replaced files, then syncs the instance before tML launches. A failed
   installation prevents launch. Existing worlds retain their own dimensions.
@@ -144,5 +145,6 @@ python deploy/deploy.py --ssh games deploy adventure --targets adventure-1
   Monitor disk usage. Previous snapshots, including discarded drafts,
   remain on disk. Keep referenced releases and the instance's
   `save/.pylon-backups/` copies for recovery. To recover manually, stage
-  the known-good files as a new release, assign the intended targets and
-  restart them during maintenance. World and character files are separate.
+  the known-good files as a new release and assign the intended targets.
+  The rollback takes effect on their next start. World and character files
+  are separate.

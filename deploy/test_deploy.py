@@ -5,7 +5,8 @@ import json
 import shlex
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
 from email.parser import BytesParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,13 +24,12 @@ class OperatorTests(unittest.TestCase):
         patch.object(deploy.subprocess, "run", side_effect=self.reply).start()
         pack = {"id": "a" * 64, "mods": [], "configs": []}
         self.view = {"revision": "revision-123456", "mode": "adventure", "active": pack,
-                     "servers": [{"id": f"adventure-{i}", "port": 17000 + i, "assigned": pack}
+                     "staged": dict(pack, id="b" * 64),
+                     "servers": [{"id": f"adventure-{i}", "assigned": pack, "installed": pack}
                                  for i in (1, 2)]}
         self.calls = []
         self.actions = []
-        self.states = []
         self.reject = False
-        self.replace_after_deploy = False
 
     def reply(self, command, stdin, **kwargs):
         self.calls.append(command)
@@ -37,23 +37,27 @@ class OperatorTests(unittest.TestCase):
             command = shlex.split(command[-1])
         self.assertIn(deploy.SOCKET, command)
         self.assertNotIn("X-Pylon-Actor", str(command))
-        data = self.view
-        if "--data-binary" not in command and self.actions and self.replace_after_deploy:
-            data = dict(data, revision="changed-again")
+        # The deployment CLI must never call the game lifecycle endpoint.
+        urls = [arg for arg in command if arg.startswith("http://")]
         if "--data-binary" in command:
+            self.assertEqual(urls, ["http://host/deployments"])
             body = stdin.read()
             header = command[command.index("-H") + 1]
-            if header.startswith("Content-Type: multipart"):
-                message = BytesParser().parsebytes(header.encode() + b"\r\n\r\n" + body)
-                self.actions.append([(p.get_param("name", header="content-disposition"),
-                                      p.get_filename(), p.get_payload(decode=True))
-                                     for p in message.get_payload()])
-                if self.reject:
-                    return SimpleNamespace(returncode=0, stdout=b'{"error":"Stale package."}\n409')
-            else:
-                self.actions.append(json.loads(body))
-                data = {"state": self.states.pop(0), "revision": "game-revision"}
-        return SimpleNamespace(returncode=0, stdout=json.dumps(data).encode() + b"\n200")
+            self.assertTrue(header.startswith("Content-Type: multipart/form-data;"))
+            message = BytesParser().parsebytes(header.encode() + b"\r\n\r\n" + body)
+            fields = [(p.get_param("name", header="content-disposition"),
+                       p.get_filename(), p.get_payload(decode=True)) for p in message.get_payload()]
+            self.actions.append(fields)
+            if self.reject:
+                return SimpleNamespace(returncode=0, stdout=b'{"error":"Stale package."}\n409')
+            if ("action", None, b"deploy") in fields:
+                self.view["active"] = self.view.pop("staged", self.view["active"])
+                for row in self.view["servers"]:
+                    if ("targets", None, row["id"].encode()) in fields:
+                        row["assigned"] = self.view["active"]
+        else:
+            self.assertEqual(urls, ["http://host/deployments?mode=adventure"])
+        return SimpleNamespace(returncode=0, stdout=json.dumps(self.view).encode() + b"\n200")
 
     def cli(self, *args):
         with redirect_stdout(io.StringIO()) as output:
@@ -100,38 +104,51 @@ class OperatorTests(unittest.TestCase):
                 self.cli("stage", "adventure", file)
         self.assertFalse(self.actions)
 
-    def test_selective_next_start_is_default(self):
+    def test_selective_assignment_for_next_start(self):
         self.assertIn("revision-123", self.cli("status", "adventure"))
         self.assertFalse(self.actions)
-        self.cli("deploy", "adventure", "--targets", "adventure-2")
+        summary = self.cli("deploy", "adventure", "--targets", "adventure-2", "--revision", "revision-123")
         self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"deploy"),
             ("revision", None, b"revision-123456"), ("targets", None, b"adventure-2")]])
+        self.assertIn("adventure-1  installed aaaaaaaaaaaa  next start aaaaaaaaaaaa", summary)
+        self.assertIn("adventure-2  installed aaaaaaaaaaaa  next start bbbbbbbbbbbb", summary)
 
-    def test_restart_only_selected_running_games(self):
-        self.states = ["stopped", "running", "running", "restarting"]
-        self.cli("deploy", "adventure", "--all", "--restart")
-        self.assertIn(("targets", None, b"adventure-1"), self.actions[2])
-        self.assertIn(("targets", None, b"adventure-2"), self.actions[2])
-        self.assertEqual(self.actions[-1], {"server": "adventure-2", "port": 17002,
-                         "action": "host.restart", "revision": "game-revision"})
-        self.assertFalse(self.states)
+    def test_assign_all_over_ssh_for_next_start(self):
+        summary = self.cli("--ssh", "operator@test", "deploy", "adventure", "--all")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"deploy"),
+            ("revision", None, b"revision-123456"), ("targets", None, b"adventure-1"),
+            ("targets", None, b"adventure-2")]])
+        self.assertEqual(summary.count("installed aaaaaaaaaaaa  next start bbbbbbbbbbbb"), 2)
 
-    def test_stopped_during_upload_or_stale_deployment_never_restarts(self):
-        args = ["deploy", "adventure", "--targets", "adventure-1", "--restart"]
-        self.states = ["running", "stopped"]
-        self.cli(*args)
-        self.states = ["running"]
+    def test_removed_restart_flag_fails_before_any_request(self):
+        before = deepcopy(self.view)
+        for targets in (["--all"], ["--targets", "adventure-2"]):
+            with self.subTest(targets=targets), redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as exc:
+                    self.cli("--ssh", "operator@test", "deploy", "adventure", *targets, "--restart")
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn("--restart is no longer supported", error.getvalue())
+                self.assertIn("next start", error.getvalue())
+        self.assertFalse(self.calls)
+        self.assertEqual(self.view, before)
+
+    def test_stale_or_short_revision_never_posts(self):
+        before = deepcopy(self.view)
+        for revision in ("different", "revisio"):
+            with self.assertRaisesRegex(ValueError, "Unexpected revision"):
+                self.cli("deploy", "adventure", "--all", "--revision", revision)
+        self.assertFalse(self.actions)
+        self.assertEqual(self.view, before)
+
+    def test_rejected_assignment_is_not_retried(self):
+        before = deepcopy(self.view)
         self.reject = True
         with self.assertRaisesRegex(RuntimeError, "Stale package"):
-            self.cli(*args)
-        self.assertTrue(all(a["action"] == "host.read" for a in self.actions if isinstance(a, dict)))
-
-    def test_intervening_deployment_prevents_restart(self):
-        self.states = ["running", "running"]
-        self.replace_after_deploy = True
-        with self.assertRaisesRegex(RuntimeError, "changed again"):
-            self.cli("deploy", "adventure", "--targets", "adventure-2", "--restart")
-        self.assertTrue(all(a["action"] == "host.read" for a in self.actions if isinstance(a, dict)))
+            self.cli("deploy", "adventure", "--targets", "adventure-1")
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(len(self.actions), 1)
+        self.assertEqual(self.view, before)
 
 
 if __name__ == "__main__":

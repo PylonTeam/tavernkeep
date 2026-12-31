@@ -5,8 +5,8 @@ python deploy.py init adventure --save /pylon/servers/adventure-1/save
 python deploy.py --ssh operator@host stage adventure Mod.tmod Mod_Config.json
 python deploy.py --ssh operator@host deploy adventure --targets adventure-1
 
-Files are always read on the machine running this script. Only --restart
-asks the controller to immediately disconnect players and restart games.
+Files are read on the machine running this script. Each selected server
+loads its assigned package on its next start. Running games stay online.
 """
 
 import argparse
@@ -25,13 +25,16 @@ MOD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,95}")
 CONFIG = re.compile(r"[A-Za-z_][A-Za-z0-9_]*_[A-Za-z_][A-Za-z0-9_]*\.json")
 
 
-def request(ssh, endpoint, body=None, content_type="application/json"):
+def request(ssh, mode=None, *, body=None, boundary=None):
     # Pass arbitrary binary content through stdin. Only fixed routes and
     # program-generated metadata go in the remote command.
+    endpoint = "http://host/deployments"
+    if mode is not None:
+        endpoint += "?mode=" + mode
     command = ["curl", "-q", "-sS", "--noproxy", "*", "--max-time", "180",
-               "--unix-socket", SOCKET, "--write-out", "\\n%{http_code}", "http://host/" + endpoint]
+               "--unix-socket", SOCKET, "--write-out", "\\n%{http_code}", endpoint]
     if body is not None:
-        command.extend(["-H", "Content-Type: " + content_type, "--data-binary", "@-"])
+        command.extend(["-H", "Content-Type: multipart/form-data; boundary=" + boundary, "--data-binary", "@-"])
     if ssh:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.@-]*", ssh):
             raise ValueError("Use an SSH host alias or user@host.")
@@ -99,17 +102,7 @@ def post(ssh, fields, files):
             body.write(b"\r\n")
         body.write(f"--{boundary}--\r\n".encode())
         body.seek(0)
-        return request(ssh, "deployments", body, "multipart/form-data; boundary=" + boundary)
-
-
-def control(ssh, row, revision=None):
-    data = {"action": "host.read", "server": row["id"], "port": row["port"]}
-    if revision:
-        data.update(action="host.restart", revision=revision)
-    with tempfile.TemporaryFile() as body:
-        body.write(json.dumps(data).encode())
-        body.seek(0)
-        return request(ssh, "control", body)
+        return request(ssh, body=body, boundary=boundary)
 
 
 def summary(view):
@@ -127,6 +120,10 @@ def summary(view):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    if argv is None:
+        argv = sys.argv[1:]
+    if any(arg.partition("=")[0] == "--restart" for arg in argv):
+        parser.error("--restart is no longer supported. Deployments apply on the next start. No changes were sent.")
     parser.add_argument("--ssh", help="SSH host alias or user@host with controller socket access")
     commands = parser.add_subparsers(dest="action", required=True)
     for name in ("init", "status", "stage", "discard", "deploy"):
@@ -139,17 +136,16 @@ def main(argv=None):
         elif name == "stage":
             cmd.add_argument("files", nargs="+", type=Path)
         elif name == "deploy":
+            cmd.description = "Assign the package for each selected server's next start. Running games stay online."
             pick = cmd.add_mutually_exclusive_group(required=True)
             pick.add_argument("--all", action="store_true", help="All configured servers for this gamemode")
             pick.add_argument("--targets", nargs="+", metavar="SERVER")
-            cmd.add_argument("--restart", action="store_true", help="Immediately restart selected running games")
     args = parser.parse_args(argv)
     fields = [("mode", args.mode), ("action", args.action)]
-    restart = []
     if args.action == "init":
         files = initial_files(args.save)
     else:
-        view = request(args.ssh, "deployments?mode=" + args.mode)
+        view = request(args.ssh, args.mode)
         if args.action == "status":
             return summary(view)
         if args.revision is not None and (len(args.revision) < 8 or not view["revision"].startswith(args.revision)):
@@ -157,25 +153,12 @@ def main(argv=None):
         fields.append(("revision", view["revision"]))
         files = args.files if args.action == "stage" else []
         if args.action == "deploy":
-            rows = {r["id"]: r for r in view["servers"]}
-            targets = list(rows) if args.all else args.targets
-            if not targets or len(set(targets)) != len(targets) or not set(targets) <= rows.keys():
+            servers = [row["id"] for row in view["servers"]]
+            targets = servers if args.all else args.targets
+            if not targets or len(set(targets)) != len(targets) or not set(targets).issubset(servers):
                 raise ValueError("Choose distinct servers of the selected gamemode.")
             fields.extend(("targets", target) for target in targets)
-            if args.restart:
-                restart = [rows[t] for t in targets if control(args.ssh, rows[t])["state"] == "running"]
-    result = post(args.ssh, fields, files)
-    summary(result)
-    for row in restart:
-        # A new assignment invalidates the old game revision. Check the game
-        # again so a stopped server stays stopped, even during a rollout.
-        current = control(args.ssh, row)
-        if current["state"] == "running":
-            latest = request(args.ssh, "deployments?mode=" + args.mode)
-            if latest["revision"] != result["revision"]:
-                raise RuntimeError("The package changed again. Check status before restarting.")
-            state = control(args.ssh, row, current["revision"])
-            print(row["id"], state["state"])
+    summary(post(args.ssh, fields, files))
 
 
 if __name__ == "__main__":
