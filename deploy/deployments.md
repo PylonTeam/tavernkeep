@@ -58,6 +58,31 @@ Use **Host** for a separate, deliberate restart.
   the file. Use **Advanced JSON** to add fields or **Upload mod** to add a
   new config. Keep secrets out of mod configs. Only deployment operators can
   read their content. JSON checks cannot guarantee a mod accepts every value.
+- Click **GitHub** beside a mod or **Upload mod → Add from GitHub** to add
+  one. Confirm the preferred branch or select another and choose **Build &
+  stage**. Tavernkeep resolves commit IDs for the mod and its dependencies,
+  dispatches the PylonTeam/PylonDev workflow on main, verifies the returned
+  archive and submits one file to the same staging path used for uploads.
+  If the pack changed, refresh and review it before starting a new build.
+
+### Optional GitHub setup
+
+Install PylonDev's `.github/workflows/build-server-mod.yml` on its protected
+main branch and configure its `PYLON_MODS_READ_TOKEN` Actions secret for
+read-only access to the catalogued source repos. See PylonDev's
+`Tools/ServerBuild.md` and PylonInfrastructure's `docs/mod-builds.md`.
+Set `TAVERNKEEP_BUILD_TML_VERSION` to the server's release tag (for example
+`v2026.10.3.1`). Under Tavernkeep's private `secret` mount, provision
+`mod_sources.token` with Contents read on the mod repositories and
+`mod_actions.token` with Actions read/write on PylonDev only. Restart the
+API after rotating these credentials. Missing settings disable GitHub builds
+without affecting the manual controls. Any selected branch can execute code
+on the build runner and, once assigned, on game servers. Restrict operators
+and review source changes before selecting them.
+
+Build progress is held in memory for up to one running job per mode. Closing
+the dialog leaves the job running. Restarting Tavernkeep interrupts tracking.
+Check the draft and GitHub Actions before retrying an interrupted operation.
 
 ## Import and operate
 

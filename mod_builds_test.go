@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"resin/tavernkeep/internal/gamehost"
+)
+
+type fakeBuilder struct {
+	started, release, finished chan struct{}
+}
+
+func (b fakeBuilder) Branches(context.Context, string) ([]string, error) {
+	return []string{"main", "erkys-features"}, nil
+}
+func (b fakeBuilder) Build(ctx context.Context, id, mod, branch string, building func(string, int64), stage func(io.Reader) error) error {
+	defer close(b.finished)
+	building(strings.Repeat("b", 40), 42)
+	close(b.started)
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return stage(strings.NewReader("tmod-bytes"))
+}
+
+type buildHost struct {
+	testHost
+	staged chan string
+}
+
+func (h *buildHost) Deploy(_ context.Context, mode, actor, contentType string, body io.Reader) (gamehost.Deployment, int, error) {
+	if body != nil {
+		r := httptest.NewRequest("POST", "/deployments", body)
+		r.Header.Set("Content-Type", contentType)
+		file, info, err := r.FormFile("files")
+		if err != nil {
+			return gamehost.Deployment{}, 400, err
+		}
+		defer file.Close()
+		raw, err := io.ReadAll(file)
+		if err != nil {
+			return gamehost.Deployment{}, 400, err
+		}
+		h.staged <- strings.Join([]string{actor, r.FormValue("mode"), r.FormValue("action"), r.FormValue("revision"), info.Filename, string(raw)}, "/")
+	}
+	return gamehost.Deployment{Mode: mode, Revision: "r"}, 200, nil
+}
+
+func TestModBuildLifecycle(t *testing.T) {
+	for _, scenario := range []string{"default", "override", "permission revoked", "unconfigured"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newWebAuthFixture(t)
+			host := &buildHost{staged: make(chan string, 2)}
+			builder := fakeBuilder{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			var service modBuilder = builder
+			if scenario == "unconfigured" {
+				service = nil
+			}
+			allow := filepath.Join(t.TempDir(), "deploy.txt")
+			registerModBuilds(t.Context(), f.router, newWebAuth(f.db, f.idsFile), host, allow, service)
+			admin, player := f.signIn(t, webAdminID), f.signIn(t, webPlayerID)
+			const base = "/admin/mod-builds"
+			const status = base + "?mode=adventure"
+			const branches = base + "/branches?mod=PvPAdventure"
+			post := func(origin, values string, want int) buildStatus {
+				t.Helper()
+				r := httptest.NewRequest("POST", apiOrigin+base, strings.NewReader(values))
+				r.Header.Set("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+				w := f.send(r, admin, origin)
+				if w.Code != want {
+					t.Fatalf("expected %d, got %d: %s", want, w.Code, w.Body.String())
+				}
+				var job buildStatus
+				if want == 202 && json.Unmarshal(w.Body.Bytes(), &job) != nil {
+					t.Fatal(w.Body.String())
+				}
+				return job
+			}
+			const form = "mode=adventure&revision=r&mod=PvPAdventure"
+			post(webOrigin, form, 403)
+			if r := f.request("GET", branches, admin, webOrigin); r.Code != 403 {
+				t.Fatal(r.Code)
+			}
+			if err := os.WriteFile(allow, []byte(webAdminID+"\n"+webPlayerID), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if r := f.request("GET", status, player, webOrigin); r.Code != 403 {
+				t.Fatal(r.Code)
+			}
+			post("", form, 403)
+			if scenario == "unconfigured" {
+				post(webOrigin, form, 503)
+				return
+			}
+			if r := f.request("GET", branches, admin, webOrigin); r.Code != 200 || !strings.Contains(r.Body.String(), `"branch":"erkys-features"`) || r.Header().Get("Cache-Control") != "private, no-store" {
+				t.Fatal(r.Body.String())
+			}
+			if r := f.request("GET", status, admin, webOrigin); r.Code != 200 || r.Body.String() != "null" {
+				t.Fatal(r.Body.String())
+			}
+			post(webOrigin, form+"&mod=Pylon", 400)
+			post(webOrigin, form+"&repo=someone/else", 400)
+			post(webOrigin, strings.Replace(form, "revision=r", "revision=stale", 1), 409)
+			post(webOrigin, strings.Replace(form, "PvPAdventure", "Unknown", 1), 400)
+			post(webOrigin, strings.Replace(form, "PvPAdventure", "Duels", 1), 400)
+			fields, expected := form, "erkys-features"
+			if scenario == "override" {
+				fields += "&branch=main"
+				expected = "main"
+			}
+			job := post(webOrigin, fields, 202)
+			if job.Status != "queued" || len(job.ID) != 32 || job.Branch != expected {
+				t.Fatal(job)
+			}
+			select {
+			case <-builder.started:
+			case <-time.After(time.Second * 3):
+				t.Fatal("no build")
+			}
+			post(webOrigin, form, 409)
+			get := func() buildStatus {
+				t.Helper()
+				r := f.request("GET", status, admin, webOrigin)
+				var next buildStatus
+				if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &next) != nil || next.ID != job.ID || next.RunID != 42 {
+					t.Fatal(r.Code, r.Body.String())
+				}
+				return next
+			}
+			if get().Status != "building" {
+				t.Fatal("no build progress")
+			}
+			if scenario == "permission revoked" {
+				if err := os.WriteFile(allow, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				close(builder.release)
+				select {
+				case <-builder.finished:
+					if len(host.staged) != 0 {
+						t.Fatal("staged after revocation")
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("build did not exit after revocation")
+				}
+				return
+			}
+			close(builder.release)
+			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+				next := get()
+				if next.Status == "staged" {
+					break
+				}
+				if next.Status == "failed" || time.Now().After(deadline) {
+					t.Fatal(next)
+				}
+			}
+			if len(host.staged) != 1 || <-host.staged != webAdminID+"/adventure/stage/r/PvPAdventure.tmod/tmod-bytes" {
+				t.Fatal("did not stage the reviewed revision exactly once")
+			}
+		})
+	}
+}
