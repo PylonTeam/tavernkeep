@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	defaultConfig = "/etc/pylon/host.json"
+	defaultConfig = "/pylon/config/host.json"
 	defaultSocket = "/run/pylon-host/control.sock"
 	usage         = `pylon status [server]
 pylon start <server>
@@ -96,6 +96,10 @@ func Run(ctx context.Context, args []string) error {
 		width:       width, color: width > 0 && !noColor,
 		progress: terminal && stderrTTY, poll: time.Second}
 	return a.run(ctx, args)
+}
+
+func useWebsiteProbe(config, socket string) bool {
+	return config == defaultConfig && socket == defaultSocket
 }
 
 func (a app) run(ctx context.Context, args []string) error {
@@ -179,7 +183,7 @@ func (a app) run(ctx context.Context, args []string) error {
 		return runLogs(ctx, s.ID, args[1:], a.out, a.errOut)
 	case "status":
 		var probes map[server]probe
-		if *config == defaultConfig && *socket == defaultSocket {
+		if useWebsiteProbe(*config, *socket) {
 			probes = websiteStatus(ctx)
 		}
 		return a.status(ctx, list, probes, len(args) > 0)

@@ -84,6 +84,24 @@ func TestOfflineHelpAndUsage(t *testing.T) {
 	}
 }
 
+func TestWebsiteProbePaths(t *testing.T) {
+	const config = "/pylon/config/host.json"
+	const socket = "/run/pylon-host/control.sock"
+	if !useWebsiteProbe(config, socket) {
+		t.Fatal("the installed controller should use the live website feed")
+	}
+	for _, paths := range [][2]string{
+		{"/etc/pylon/host.json", socket},
+		{"test/host.json", socket},
+		{config, "test/control.sock"},
+		{"test/host.json", "test/control.sock"},
+	} {
+		if useWebsiteProbe(paths[0], paths[1]) {
+			t.Errorf("unexpected live probe for %q", paths)
+		}
+	}
+}
+
 func TestConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host.json")
 	for _, rows := range []string{``, `{"id":"-x","port":1}`, `{"id":"a","port":65536}`, `{"id":"a","port":1},{"id":"a","port":2}`, `{"id":"a","port":1},{"id":"b","port":1}`} {
