@@ -103,7 +103,8 @@ func (g *GitHub) json(ctx context.Context, path string, body []byte, out any) er
 	return nil
 }
 
-func (g *GitHub) refs(ctx context.Context, mod string) (map[string]string, error) {
+// Kind is "branches" or "tags". Both map a name to its commit.
+func (g *GitHub) refs(ctx context.Context, mod, kind string) (map[string]string, error) {
 	if Preferred(mod) == "" {
 		return nil, errors.New("Unknown mod.")
 	}
@@ -113,12 +114,12 @@ func (g *GitHub) refs(ctx context.Context, mod string) (map[string]string, error
 			Name   string
 			Commit struct{ SHA string }
 		}
-		if err := g.json(ctx, fmt.Sprintf("%s/branches?per_page=100&page=%d", mod, page), nil, &data); err != nil {
+		if err := g.json(ctx, fmt.Sprintf("%s/%s?per_page=100&page=%d", mod, kind, page), nil, &data); err != nil {
 			return nil, err
 		}
 		for _, r := range data {
 			if r.Name == "" || !sha.MatchString(r.Commit.SHA) {
-				return nil, errors.New("Invalid GitHub branch.")
+				return nil, fmt.Errorf("Invalid GitHub %s.", kind)
 			}
 			refs[r.Name] = r.Commit.SHA
 		}
@@ -126,11 +127,11 @@ func (g *GitHub) refs(ctx context.Context, mod string) (map[string]string, error
 			return refs, nil
 		}
 	}
-	return nil, errors.New("Too many branches to list.")
+	return nil, fmt.Errorf("Too many %s to list.", kind)
 }
 
 func (g *GitHub) Branches(ctx context.Context, mod string) ([]string, error) {
-	refs, err := g.refs(ctx, mod)
+	refs, err := g.refs(ctx, mod, "branches")
 	if err != nil {
 		return nil, err
 	}
@@ -142,16 +143,75 @@ func (g *GitHub) Branches(ctx context.Context, mod string) ([]string, error) {
 	return names, nil
 }
 
-// Build takes a snapshot of the requested refs before dispatching. Only the
-// run ID returned by that dispatch is eligible to supply the artifact.
-func (g *GitHub) Build(ctx context.Context, id, mod, branch string, building func(string, int64), stage func(io.Reader) error) error {
-	pins := map[string]string{}
-	for _, name := range append([]string{mod}, siblings[mod]...) {
-		ref := Preferred(name)
-		if name == mod && branch != "" {
-			ref = branch
+type Commit struct {
+	SHA     string    `json:"sha"`
+	Message string    `json:"message"`
+	Author  string    `json:"author"`
+	Avatar  string    `json:"avatar,omitempty"`
+	Date    time.Time `json:"date"`
+	Tags    []string  `json:"tags,omitempty"`
+}
+
+func ValidCommit(id string) bool { return sha.MatchString(id) }
+
+// Commits lists the latest 100 commits on a branch.
+func (g *GitHub) Commits(ctx context.Context, mod, branch string) ([]Commit, error) {
+	refs, err := g.refs(ctx, mod, "branches")
+	if err != nil {
+		return nil, err
+	}
+	if refs[branch] == "" {
+		return nil, fmt.Errorf("Branch %q was not found for %s.", branch, mod)
+	}
+	tags, err := g.refs(ctx, mod, "tags")
+	if err != nil {
+		return nil, err
+	}
+	var data []struct {
+		SHA    string
+		Commit struct {
+			Message string
+			Author  struct {
+				Name string
+				Date time.Time
+			}
 		}
-		refs, err := g.refs(ctx, name)
+		Author struct {
+			Avatar string `json:"avatar_url"`
+		}
+	}
+	if err := g.json(ctx, mod+"/commits?per_page=100&sha="+refs[branch], nil, &data); err != nil {
+		return nil, err
+	}
+	commits := make([]Commit, len(data))
+	for i, c := range data {
+		title, _, _ := strings.Cut(c.Commit.Message, "\n")
+		commits[i] = Commit{SHA: c.SHA, Message: title, Author: c.Commit.Author.Name, Avatar: c.Author.Avatar, Date: c.Commit.Author.Date}
+		for name, id := range tags {
+			if id == c.SHA {
+				commits[i].Tags = append(commits[i].Tags, name)
+			}
+		}
+		slices.Sort(commits[i].Tags)
+	}
+	return commits, nil
+}
+
+// Build pins the chosen commit and the latest dependencies before dispatching.
+// Only the run ID returned by that dispatch is eligible to supply the artifact.
+func (g *GitHub) Build(ctx context.Context, id, mod, branch, commit string, building func(int64), stage func(io.Reader) error) error {
+	commits, err := g.Commits(ctx, mod, branch)
+	if err != nil {
+		return err
+	}
+	// GitHub also resolves commits from forks. Only build what the branch lists.
+	if !slices.ContainsFunc(commits, func(c Commit) bool { return c.SHA == commit }) {
+		return fmt.Errorf("Commit %.7s was not found on %s.", commit, branch)
+	}
+	pins := map[string]string{mod: commit}
+	for _, name := range siblings[mod] {
+		ref := Preferred(name)
+		refs, err := g.refs(ctx, name, "branches")
 		if err != nil {
 			return err
 		}
@@ -173,7 +233,7 @@ func (g *GitHub) Build(ctx context.Context, id, mod, branch string, building fun
 	if dispatch.Run <= 0 {
 		return errors.New("GitHub did not confirm the workflow run.")
 	}
-	building(pins[mod], dispatch.Run)
+	building(dispatch.Run)
 	path := fmt.Sprintf("%sruns/%d", actions, dispatch.Run)
 	ticker := time.NewTicker(g.poll)
 	defer ticker.Stop()

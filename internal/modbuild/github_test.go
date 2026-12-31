@@ -41,7 +41,7 @@ func archive(t *testing.T, files ...string) string {
 }
 
 func TestPinnedGitHubBuild(t *testing.T) {
-	for _, test := range []string{"success", "branch removed", "build failed", "other run", "checksum mismatch", "wrong file", "extra file", "artifact expired", "access denied", "no run ID"} {
+	for _, test := range []string{"success", "branch removed", "commit not on branch", "build failed", "other run", "checksum mismatch", "wrong file", "extra file", "artifact expired", "access denied", "no run ID"} {
 		t.Run(test, func(t *testing.T) {
 			const id = "89abcdef0123456789abcdef01234567"
 			const payload = "PvPAdventure.tmod"
@@ -56,7 +56,7 @@ func TestPinnedGitHubBuild(t *testing.T) {
 			if test == "checksum mismatch" {
 				digest = "sha256:wrong"
 			}
-			main, feature, override := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+			main, feature, tip, chosen := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40)
 			g := New("v2026.10.3.1", "read-token", "actions-token")
 			g.poll = time.Millisecond
 			polls, dispatches, stages := 0, 0, 0
@@ -79,7 +79,16 @@ func TestPinnedGitHubBuild(t *testing.T) {
 					if test == "access denied" {
 						return reply(403, "private server response")
 					}
-					return reply(200, fmt.Sprintf(`[{"name":"main","commit":{"sha":"%s"}},{"name":"erkys-features","commit":{"sha":"%s"}},{"name":"test/build","commit":{"sha":"%s"}}]`, main, feature, override))
+					return reply(200, fmt.Sprintf(`[{"name":"main","commit":{"sha":"%s"}},{"name":"erkys-features","commit":{"sha":"%s"}},{"name":"test/build","commit":{"sha":"%s"}}]`, main, feature, tip))
+				}
+				if strings.HasSuffix(path, "/tags") {
+					return reply(200, fmt.Sprintf(`[{"name":"v1.6","commit":{"sha":"%s"}}]`, chosen))
+				}
+				if path == "PvPAdventure/commits" {
+					if req.URL.Query().Get("sha") != tip {
+						t.Fatal(req.URL)
+					}
+					return reply(200, fmt.Sprintf(`[{"sha":"%s","commit":{"message":"tip"}},{"sha":"%s","commit":{"message":"v1.6"}}]`, tip, chosen))
 				}
 				switch path {
 				case actions + "workflows/build-server-mod.yml/dispatches":
@@ -92,7 +101,7 @@ func TestPinnedGitHubBuild(t *testing.T) {
 					if req.Method != "POST" || json.NewDecoder(req.Body).Decode(&body) != nil || body.Ref != "main" || body.Inputs["request_id"] != id || body.Inputs["mod"] != "PvPAdventure" || body.Inputs["tml_version"] != "v2026.10.3.1" || json.Unmarshal([]byte(body.Inputs["sources"]), &pins) != nil {
 						t.Fatal(body)
 					}
-					if len(pins) != 5 || pins["PvPAdventure"] != override || pins["PvPFramework"] != feature || pins["ErkySSC"] != main || pins["PylonMatch"] != main || pins["Pylon"] != main {
+					if len(pins) != 5 || pins["PvPAdventure"] != chosen || pins["PvPFramework"] != feature || pins["ErkySSC"] != main || pins["PylonMatch"] != main || pins["Pylon"] != main {
 						t.Fatal(pins)
 					}
 					if test == "no run ID" {
@@ -137,9 +146,13 @@ func TestPinnedGitHubBuild(t *testing.T) {
 			if test == "branch removed" {
 				branch = "unknown"
 			}
-			err := g.Build(t.Context(), id, "PvPAdventure", branch, func(commit string, run int64) {
-				if commit != override || run != 123 {
-					t.Fatal(commit, run)
+			commit := chosen
+			if test == "commit not on branch" {
+				commit = main
+			}
+			err := g.Build(t.Context(), id, "PvPAdventure", branch, commit, func(run int64) {
+				if run != 123 {
+					t.Fatal(run)
 				}
 			}, func(r io.Reader) error {
 				stages++
@@ -190,5 +203,33 @@ func TestCatalogAndPagination(t *testing.T) {
 	names, err := g.Branches(t.Context(), "Pylon")
 	if err != nil || len(names) != 101 || calls != 2 || !slices.Contains(names, "main") {
 		t.Fatal(err, len(names))
+	}
+}
+
+func TestCommits(t *testing.T) {
+	g := New("v2026.10.3.1", "read", "write")
+	tip := strings.Repeat("a", 40)
+	g.client.Transport = roundTrip(func(req *http.Request) *http.Response {
+		switch strings.TrimPrefix(req.URL.Path, "/repos/PylonTeam/Reese/") {
+		case "branches":
+			return reply(200, fmt.Sprintf(`[{"name":"main","commit":{"sha":"%s"}}]`, tip))
+		case "tags":
+			return reply(200, fmt.Sprintf(`[{"name":"v2","commit":{"sha":"%s"}},{"name":"v1","commit":{"sha":"%[1]s"}}]`, tip))
+		}
+		return reply(200, fmt.Sprintf(`[{"sha":"%s","commit":{"message":"Title\n\nBody","author":{"name":"Erky","date":"2026-12-31T17:00:00Z"}},"author":{"avatar_url":"https://avatars.example.org/1"}},
+			{"sha":"%s","commit":{"message":"Old","author":{"name":"Guest","date":"2026-12-01T00:00:00Z"}},"author":null}]`, tip, strings.Repeat("b", 40)))
+	})
+	list, err := g.Commits(t.Context(), "Reese", "main")
+	if err != nil || len(list) != 2 {
+		t.Fatal(err, list)
+	}
+	if c := list[0]; c.Message != "Title" || c.Author != "Erky" || c.Avatar == "" || c.Date.Hour() != 17 || !slices.Equal(c.Tags, []string{"v1", "v2"}) {
+		t.Fatal(c)
+	}
+	if c := list[1]; c.Author != "Guest" || c.Avatar != "" || c.Tags != nil {
+		t.Fatal(c)
+	}
+	if _, err := g.Commits(t.Context(), "Reese", "gone"); err == nil {
+		t.Fatal("missing branch")
 	}
 }

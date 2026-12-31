@@ -63,12 +63,13 @@ servers stopped.
   content. JSON checks cannot guarantee a mod accepts every value.
 - Changes wait in a shared draft until someone chooses **Apply** or
   **Discard**.
-- Use **Add mod** to build a mod from GitHub. Confirm the preferred branch or
-  select another, then start the build. Tavernkeep resolves commit IDs for
-  the mod and its dependencies, dispatches the PylonTeam/PylonDev workflow on
-  main, verifies the returned archive and submits one file to the same
-  staging path used for uploads.
-  If the pack changed, refresh and review it before starting a new build.
+- Select a mod to build it from GitHub, or choose a new one in **Add mod**.
+  Pick a branch and one of its latest 100 commits, then **Build & deploy**.
+  Tavernkeep builds that commit with the latest dependencies through the
+  PylonTeam/PylonDev workflow on main, verifies the returned archive, then
+  stages and applies it. Servers use it on their next start.
+  A build needs an empty draft, so it never releases other pending changes.
+  If the pack changes during the build, refresh and start a new one.
 
 ### Optional GitHub setup
 
