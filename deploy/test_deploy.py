@@ -50,11 +50,18 @@ class OperatorTests(unittest.TestCase):
             self.actions.append(fields)
             if self.reject:
                 return SimpleNamespace(returncode=0, stdout=b'{"error":"Stale package."}\n409')
-            if ("action", None, b"deploy") in fields:
-                self.view["active"] = self.view.pop("staged", self.view["active"])
+            action = next(value for key, _, value in fields if key == "action")
+            if action == b"apply":
+                self.view["active"] = self.view.pop("staged")
+                for row in self.view["servers"]:
+                    if not row.get("override") or row["assigned"] == self.view["active"]:
+                        row["assigned"] = self.view["active"]
+                        row.pop("override", None)
+            elif action in (b"override", b"inherit"):
+                pack = self.view.pop("staged") if action == b"override" else self.view["active"]
                 for row in self.view["servers"]:
                     if ("targets", None, row["id"].encode()) in fields:
-                        row["assigned"] = self.view["active"]
+                        row.update(assigned=pack, override=action == b"override")
         else:
             self.assertEqual(urls, ["http://host/deployments?mode=adventure"])
         return SimpleNamespace(returncode=0, stdout=json.dumps(self.view).encode() + b"\n200")
@@ -104,26 +111,52 @@ class OperatorTests(unittest.TestCase):
                 self.cli("stage", "adventure", file)
         self.assertFalse(self.actions)
 
-    def test_selective_assignment_for_next_start(self):
+    def test_override_then_return_to_default(self):
         self.assertIn("revision-123", self.cli("status", "adventure"))
         self.assertFalse(self.actions)
         summary = self.cli("deploy", "adventure", "--targets", "adventure-2", "--revision", "revision-123")
-        self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"deploy"),
+        self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"override"),
             ("revision", None, b"revision-123456"), ("targets", None, b"adventure-2")]])
-        self.assertIn("adventure-1  installed aaaaaaaaaaaa  next start aaaaaaaaaaaa", summary)
-        self.assertIn("adventure-2  installed aaaaaaaaaaaa  next start bbbbbbbbbbbb", summary)
+        self.assertIn("default aaaaaaaaaaaa", summary)
+        self.assertNotIn("staged", summary)
+        self.assertIn("adventure-1  installed aaaaaaaaaaaa  next start aaaaaaaaaaaa (default)", summary)
+        self.assertIn("adventure-2  installed aaaaaaaaaaaa  next start bbbbbbbbbbbb (override)", summary)
+
+        summary = self.cli("deploy", "adventure", "--targets", "adventure-2")
+        self.assertEqual(self.actions[-1], [("mode", None, b"adventure"), ("action", None, b"inherit"),
+            ("revision", None, b"revision-123456"), ("targets", None, b"adventure-2")])
+        self.assertIn("adventure-2  installed aaaaaaaaaaaa  next start aaaaaaaaaaaa (default)", summary)
+
+    def test_deploy_updates_default_and_preserves_overrides(self):
+        self.view["servers"][1].update(override=True, assigned={"id": "c" * 64})
+        self.view["servers"].append({"id": "adventure-3", "override": True, "assigned": self.view["staged"]})
+        summary = self.cli("deploy", "adventure")
+        self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"apply"),
+            ("revision", None, b"revision-123456")]])
+        self.assertIn("default bbbbbbbbbbbb", summary)
+        self.assertIn("adventure-1  installed aaaaaaaaaaaa  next start bbbbbbbbbbbb (default)", summary)
+        self.assertIn("adventure-2  installed aaaaaaaaaaaa  next start cccccccccccc (override)", summary)
+        self.assertIn("adventure-3  installed unknown  next start bbbbbbbbbbbb (default)", summary)
 
     def test_assign_all_over_ssh_for_next_start(self):
         summary = self.cli("--ssh", "operator@test", "deploy", "adventure", "--all")
         self.assertEqual(len(self.calls), 2)
-        self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"deploy"),
-            ("revision", None, b"revision-123456"), ("targets", None, b"adventure-1"),
-            ("targets", None, b"adventure-2")]])
+        self.assertEqual(self.actions, [[("mode", None, b"adventure"), ("action", None, b"apply"),
+            ("revision", None, b"revision-123456")]])
         self.assertEqual(summary.count("installed aaaaaaaaaaaa  next start bbbbbbbbbbbb"), 2)
+
+    def test_reject_all_with_overrides_or_default_without_draft(self):
+        self.view["servers"][1].update(override=True, assigned={"id": "c" * 64})
+        with self.assertRaisesRegex(ValueError, "--targets"):
+            self.cli("deploy", "adventure", "--all")
+        self.view.pop("staged")
+        with self.assertRaisesRegex(ValueError, "Stage changes"):
+            self.cli("deploy", "adventure")
+        self.assertFalse(self.actions)
 
     def test_removed_restart_flag_fails_before_any_request(self):
         before = deepcopy(self.view)
-        for targets in (["--all"], ["--targets", "adventure-2"]):
+        for targets in ([], ["--all"], ["--targets", "adventure-2"]):
             with self.subTest(targets=targets), redirect_stderr(io.StringIO()) as error:
                 with self.assertRaises(SystemExit) as exc:
                     self.cli("--ssh", "operator@test", "deploy", "adventure", *targets, "--restart")

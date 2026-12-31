@@ -3,10 +3,10 @@
 
 python deploy.py init adventure --save /pylon/servers/adventure-1/save
 python deploy.py --ssh operator@host stage adventure Mod.tmod Mod_Config.json
-python deploy.py --ssh operator@host deploy adventure --targets adventure-1
+python deploy.py --ssh operator@host deploy adventure
 
-Files are read on the machine running this script. Each selected server
-loads its assigned package on its next start. Running games stay online.
+Files are read on the machine running this script. Servers follow the
+gamemode default unless overridden. Changes take effect on the next start.
 """
 
 import argparse
@@ -107,15 +107,29 @@ def post(ssh, fields, files):
 
 def summary(view):
     print(f'{view["mode"]}  revision {view["revision"][:12]}')
-    for label in ("active", "staged"):
-        package = view.get(label)
+    for label, package in (("default", view["active"]), ("staged", view.get("staged"))):
         if package:
             print(f'{label} {package["id"][:12]}  {len(package["configs"])} configs')
             for mod in package["mods"]:
                 print(f'  {mod["name"]} {mod["version"]}  {mod["hash"][:12]}')
     for row in view["servers"]:
         installed = row.get("installed", {}).get("id", "unknown")
-        print(f'{row["id"]}  installed {installed[:12]}  next start {row["assigned"]["id"][:12]}')
+        source = "override" if row.get("override") else "default"
+        print(f'{row["id"]}  installed {installed[:12]}  next start {row["assigned"]["id"][:12]} ({source})')
+
+
+def deployment_action(view, args):
+    if args.targets:
+        servers = {row["id"] for row in view["servers"]}
+        if len(set(args.targets)) != len(args.targets) or not servers.issuperset(args.targets):
+            raise ValueError("Choose distinct servers of the selected gamemode.")
+        return "override" if view.get("staged") else "inherit"
+    if args.all and any(row.get("override") for row in view["servers"]):
+        raise ValueError("Some servers have overrides. Omit --all to update the default, then use "
+                         "--targets SERVER... without a draft to return those servers to the default.")
+    if not view.get("staged"):
+        raise ValueError("Stage changes before deploying the gamemode default.")
+    return "apply"
 
 
 def main(argv=None):
@@ -136,12 +150,14 @@ def main(argv=None):
         elif name == "stage":
             cmd.add_argument("files", nargs="+", type=Path)
         elif name == "deploy":
-            cmd.description = "Assign the package for each selected server's next start. Running games stay online."
-            pick = cmd.add_mutually_exclusive_group(required=True)
-            pick.add_argument("--all", action="store_true", help="All configured servers for this gamemode")
-            pick.add_argument("--targets", nargs="+", metavar="SERVER")
+            cmd.description = "Set the staged package as the gamemode default for the next start. Overrides stay in place."
+            pick = cmd.add_mutually_exclusive_group()
+            pick.add_argument("--all", action="store_true", help="Update the default only if no servers have overrides")
+            pick.add_argument("--targets", nargs="+", metavar="SERVER", default=[],
+                              help="Override these servers with the draft, or return them to the default if no draft exists")
     args = parser.parse_args(argv)
-    fields = [("mode", args.mode), ("action", args.action)]
+    action = args.action
+    fields = []
     if args.action == "init":
         files = initial_files(args.save)
     else:
@@ -153,12 +169,9 @@ def main(argv=None):
         fields.append(("revision", view["revision"]))
         files = args.files if args.action == "stage" else []
         if args.action == "deploy":
-            servers = [row["id"] for row in view["servers"]]
-            targets = servers if args.all else args.targets
-            if not targets or len(set(targets)) != len(targets) or not set(targets).issubset(servers):
-                raise ValueError("Choose distinct servers of the selected gamemode.")
-            fields.extend(("targets", target) for target in targets)
-    summary(post(args.ssh, fields, files))
+            action = deployment_action(view, args)
+            fields.extend(("targets", target) for target in args.targets)
+    summary(post(args.ssh, [("mode", args.mode), ("action", action), *fields], files))
 
 
 if __name__ == "__main__":

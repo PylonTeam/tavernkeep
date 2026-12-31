@@ -1,10 +1,10 @@
 # Shared gamemode packages
 
 Use **Servers → Admin → Mods** to stage files once for Adventure, Arenas or
-Duels. **Review changes** lets operators assign the package to selected servers.
-Each selected server loads its package on its next start. Other servers keep
-their assignments. Website and CLI deployments leave running games online
-and stopped servers stopped.
+Duels. Each gamemode has a default package. Servers follow that default
+unless an operator overrides it for a specific server. Changes take effect
+on the next start. Deployments leave running games online and stopped
+servers stopped.
 
 ## Before enabling uploads
 
@@ -13,7 +13,7 @@ and stopped servers stopped.
   `pylon-host` binary for both the controller and game units, and update
   Tavernkeep with the same revision. Back up the DB and each instance's
   Mods, ModConfigs, Worlds and ErkySSC directories before migration.
-- Set `"packRoot": "/pylon/gamemodes"` in `/etc/pylon/host.json`. The
+- Set `"packRoot": "/pylon/gamemodes"` in `/pylon/config/host.json`. The
   parent must be controlled by root. Create the package directory once with
   `install -d -o pylon-host -g pylon-worlds -m 2750 /pylon/gamemodes`.
   Preserve the setgid bit so the game account can read releases and cannot
@@ -22,9 +22,10 @@ and stopped servers stopped.
   configured world directory must be its `Worlds` child. The game account
   needs write access to this save directory, Mods and ModConfigs. Old rollout
   scripts installed root-owned packages in sticky directories. During
-  maintenance with that slot stopped, check for links and give the game
-  account ownership of the real Mods and ModConfigs directories and their
-  files. Keep the runtime definitions, keys and controller data protected.
+  maintenance with that slot stopped, give the game account ownership of
+  the private Mods and ModConfigs folders and writable JSON files. The Linux
+  runner links each `.tmod` to an immutable release. Keep its target owned
+  by the controller. Protect runtime definitions, keys and controller data.
   No startup script should recopy old configs over these files.
 - Keep the dedicated generator separate. Managed Adventure requires Linux
   bubblewrap at `/usr/bin/bwrap`, permitted unprivileged user namespaces,
@@ -92,8 +93,8 @@ Check the draft and GitHub Actions before retrying an interrupted operation.
 Run the following on the Linux host as an operator with access to the
 source saves and controller socket. Choose an authoritative, backed-up
 instance for each mode. Review any existing differences first. Import
-reads enabled mods and matching config JSON only. It assigns that baseline
-to **every** configured instance of the mode for the next start.
+reads enabled mods and matching config JSON only. It sets the default for
+all servers of that gamemode, including servers added later.
 
 ```sh
 python3 deploy/deploy.py init adventure --save /pylon/servers/adventure-1/save
@@ -109,37 +110,42 @@ hashes. Retire them once this workflow is enabled.
 The same CLI works on Windows or Linux with Python 3 and an SSH host alias.
 Files are read on the machine running the script. Remote calls need a known
 SSH host key and noninteractive authentication. The Unix socket client
-requires curl on the Linux host. The following example assigns one slot.
+requires curl on the Linux host. This example updates the Adventure default.
 
 ```sh
 python deploy/deploy.py --ssh games stage adventure PvPFramework.tmod PvPFramework_ServerConfig.json
 python deploy/deploy.py --ssh games status adventure
-python deploy/deploy.py --ssh games deploy adventure --targets adventure-1
+python deploy/deploy.py --ssh games deploy adventure
 ```
 
-- Staging merges files into the current draft or active release. New mods
+- Staging merges files into the current draft or gamemode default. New mods
   are enabled automatically. Use original filenames. Include dependencies
   together. Upload at most 128 MiB at once, 1 MiB per config and 256 MiB per
   assembled package. The controller checks metadata, declared dependency
   versions, internal checksums, config ownership, JSON and AtlasGen limits.
-- Add `--revision <prefix>` with at least eight characters of the reviewed
-  revision to guard a CLI write. Use `discard adventure` to clear the draft.
-- Use `--targets adventure-1 adventure-3` or `--all` for a deployment. Once
-  assigned, the draft becomes active for future edits. Deploy again without a
-  draft to bring other slots up to that active package.
+- Check `status adventure` for the default, draft and each server's installed
+  and next-start packages. Add `--revision <prefix>` with at least eight
+  characters of the reviewed revision to guard a CLI write.
+- `deploy adventure` makes the draft the default. Overrides stay in place
+  unless they match the new default, in which case those servers resume
+  following it. The legacy `--all` flag works only when no overrides exist.
+- With a draft, `deploy adventure --targets adventure-1 adventure-3` uses it
+  only for those servers. This consumes the draft and keeps the default.
+- Without a draft, the same `--targets` command returns those servers to
+  the current default and future updates. Use `discard adventure` to drop
+  an unwanted draft first.
 - Remove `--restart` from older scripts. The CLI rejects that option before
-  contacting the controller or changing any assignments. Check `status` to
-  compare each server's installed release with the one assigned for its next
-  start. Schedule any restart separately in **Host** between matches.
+  contacting the controller or changing any assignments. Schedule any
+  restart separately in **Host** between matches.
 - The runner verifies the assigned snapshot under the world lock, backs up
   replaced files, then syncs the instance before tML launches. A failed
   installation prevents launch. Existing worlds retain their own dimensions.
   Old `atlas.py` launch wrappers are redundant on managed slots.
-- The package store is organized as `<packRoot>/<mode>/releases/<id>/`
-  with `Mods/` and `ModConfigs/` underneath. Use the website or CLI to make
-  changes. Editing immutable snapshots breaks their integrity checks.
-  `index.json` holds the active, staged and per-slot assignments and the last
-  50 deployment actions. Tavernkeep records website admin writes in SQLite.
+- `/pylon/gamemodes/<mode>/Mods` and `ModConfigs` are read-only links to
+  the default package. Releases live under `<packRoot>/<mode>/releases/<id>/`.
+  Use the website or CLI for changes. Editing snapshots breaks their integrity
+  checks. `index.json` records the default, draft, overrides and last 50
+  deployment actions. Tavernkeep records website admin writes in SQLite.
 - The installed ID is recorded after synchronization. Until the first
   managed start it is unknown. A running version comes from the game probe.
   Monitor disk usage. Previous snapshots, including discarded drafts,
