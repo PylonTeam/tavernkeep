@@ -5,7 +5,7 @@ package cli
 const bashCompletion = `# bash completion for pylon
 _pylon() {
     local cur=${COMP_WORDS[COMP_CWORD]} i=1 cmd id option item
-    local -a global=() choices=() commands=(status start stop restart logs worlds select help)
+    local -a global=() choices=() commands=(status start stop restart logs worlds select generate help)
     COMPREPLY=()
 
     while (( i < COMP_CWORD )); do
@@ -35,7 +35,7 @@ _pylon() {
         case $cmd in
             help) choices=("${commands[@]}" completion) ;;
             completion) choices=(bash) ;;
-            status|start|stop|restart|logs|worlds|select)
+            status|start|stop|restart|logs|worlds|select|generate)
                 if [[ $cur == -* ]]; then
                     choices=(--help)
                 else
@@ -54,6 +54,14 @@ _pylon() {
                 while IFS= read -r item; do
                     if [[ $item =~ ^[0-9a-f]{8,64}$ ]]; then choices+=("$item"); fi
                 done < <(pylon "${global[@]}" __complete "$id" 2>/dev/null) ;;
+            generate)
+                (( remaining > 2 )) || return 0
+                case ${COMP_WORDS[COMP_CWORD-1]} in
+                    --difficulty) choices=(classic expert master journey) ;;
+                    --evil) choices=(random corruption crimson) ;;
+                    --seed) return 0 ;;
+                    *) choices=(--difficulty --evil --seed --help) ;;
+                esac ;;
             stop|restart)
                 (( remaining == 2 )) || return 0
                 # Only suggest bypassing confirmation after an explicit "--".

@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"resin/tavernkeep/internal/gamehost"
+	"resin/tavernkeep/internal/worldgen"
 )
 
 const (
@@ -28,6 +29,7 @@ pylon restart <server>
 pylon logs <server>
 pylon worlds <server>
 pylon select <server> <id>
+pylon generate <server> <name>
 `
 )
 
@@ -39,6 +41,7 @@ var help = map[string]string{
 	"logs":       logsHelp,
 	"worlds":     "pylon worlds <server>\n* marks the save used at startup.\n",
 	"select":     "pylon select <server> <id>\nChoose a save while stopped. Get the ID from pylon worlds.\n",
+	"generate":   generateHelp,
 	"completion": "source <(pylon completion bash)\n",
 	"help":       usage,
 }
@@ -136,6 +139,7 @@ func (a app) run(ctx context.Context, args []string) error {
 	}
 	// Check the entire action before contacting the controller.
 	yes := false
+	var options worldgen.Options
 	switch cmd {
 	case "status", "__complete":
 		if len(args) > 1 {
@@ -153,6 +157,10 @@ func (a app) run(ctx context.Context, args []string) error {
 	case "select":
 		if len(args) != 2 {
 			return errors.New("usage: pylon select <server> <id>")
+		}
+	case "generate":
+		if options, err = worldOptions(args); err != nil {
+			return err
 		}
 	case "logs":
 		if len(args) < 1 {
@@ -203,6 +211,8 @@ func (a app) run(ctx context.Context, args []string) error {
 		return a.worlds(st, cmd == "__complete")
 	case "select":
 		return a.change(ctx, s, cmd, args[1], false)
+	case "generate":
+		return a.generate(ctx, s, options)
 	default:
 		return a.change(ctx, s, cmd, "", yes)
 	}

@@ -27,7 +27,7 @@ func TestBriefHelp(t *testing.T) {
 			t.Fatal(err)
 		}
 		lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-		commands := []string{"status", "start", "stop", "restart", "logs", "worlds", "select"}
+		commands := []string{"status", "start", "stop", "restart", "logs", "worlds", "select", "generate"}
 		if len(lines) != len(commands) || strings.Contains(out.String(), "-") {
 			t.Fatalf("expected one line per command, no flags: %q", out.String())
 		}

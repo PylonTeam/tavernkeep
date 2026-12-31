@@ -16,7 +16,7 @@ from pathlib import Path
 
 PORTS = {"adventure-1": 17777, "duels-1": 17791}
 GAME = "adventure-1"
-FIRST, SECOND = "a" * 64, "b" * 64
+FIRST, SECOND, THIRD = "a" * 64, "b" * 64, "c" * 64
 
 
 class Controller:
@@ -26,7 +26,7 @@ class Controller:
         self.calls = []
         self.status = {
             GAME: {"state": "stopped", "revision": "initial-revision", "selected": FIRST,
-                   "canGenerate": False, "worlds": [
+                   "canGenerate": True, "atlas": {"width": 4586, "height": 1286}, "worlds": [
                        {"id": FIRST, "name": "Adventure_205", "bytes": 3100000, "updated": 1700000000000},
                        {"id": SECOND, "name": "Adventure_206", "bytes": 3700000, "updated": 1700000060000},
                    ]},
@@ -51,6 +51,11 @@ class Controller:
         if action == "host.select":
             row["selected"] = req["world"]
             return 200, row
+        if action == "host.generate":
+            row["selected"] = THIRD
+            row["worlds"].append({"id": THIRD, "name": req["options"]["name"], "bytes": 3700000, "updated": 1700000120000})
+            return 200, {**row, "state": "generating", "selected": FIRST,
+                         "generation": {"message": "Placing trees", "overall": 40, "current": 10, "evil": "crimson"}}
         pending = {"host.start": "starting", "host.stop": "stopping", "host.restart": "restarting"}
         row["state"] = "stopped" if action == "host.stop" else "running"
         return 200, {**row, "state": pending[action]}
@@ -84,7 +89,7 @@ def smoke(binary, root, socket, controller):
                         "launch": {"dir": str(worlds.parent), "executable": "/bin/false"}})
     config.write_text(json.dumps({"servers": servers}), encoding="utf-8")
 
-    def run(*args, ok=True, write=None, world=None, answer=None):
+    def run(*args, ok=True, write=None, world=None, options=None, answer=None):
         controller.calls.clear()
         revision = controller.status[GAME]["revision"]
         command = [binary, "--config", config, "--socket", socket, *args]
@@ -122,6 +127,8 @@ def smoke(binary, root, socket, controller):
                       "revision": revision}
             if world:
                 change["world"] = world
+            if options:
+                change["options"] = options
             expected.append(change)
         assert writes == expected, (args, writes, expected)
         return output
@@ -141,13 +148,18 @@ def smoke(binary, root, socket, controller):
     assert run("__complete").splitlines() == sorted(PORTS)
     assert run("__complete", GAME).splitlines() == [FIRST[:12], SECOND[:12]]
     help_text = run("help")
-    assert help_text == run("--help") and len(help_text.splitlines()) == 7 and "--" not in help_text
+    assert help_text == run("--help") and len(help_text.splitlines()) == 8 and "--" not in help_text
     assert "start" in run("start", "--help") and not controller.calls
     run("start", GAME, "--corruption", ok=False)
     assert not controller.calls
     run("start", "unknown-9", ok=False)
     assert not controller.calls, controller.calls
 
+    run("generate", GAME, "Adventure_205", ok=False)
+    run("generate", "duels-1", "Arena", ok=False)
+    output = run("generate", GAME, "Adventure_207", "--evil", "crimson", write="generate",
+                 options={"name": "Adventure_207", "size": "atlas", "difficulty": "classic", "evil": "crimson", "seed": ""})
+    assert "Placing trees" in output and "Created  Adventure_207" in output, output
     run("select", GAME, SECOND[:12], write="select", world=SECOND)
     assert controller.status[GAME]["selected"] == SECOND
     controller.conflict = True

@@ -20,11 +20,21 @@ pylon help select
 
 ## Operate
 
-`pylon select <server> <world-id>` selects an existing save on a stopped server. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`. Leave `world` and `port` commented there. The CLI does not create worlds or accept world-generation options.
+`pylon select <server> <world-id>` selects an existing save on a stopped server. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`. Leave `world` and `port` commented there.
+
+`pylon generate <server> <name>` creates an Adventure world on a stopped server, then selects it. Existing worlds are kept. The size comes from the assigned AtlasGen config. Defaults are Classic, random evil and a random seed:
+
+```bash
+pylon generate adventure-1 Adventure_208
+pylon generate adventure-1 Adventure_209 --difficulty expert --evil crimson --seed 12345
+pylon start adventure-1
+```
+
+The CLI refuses a name already used on that server because ErkySSC shares characters between worlds with the same name. Unlike the website, it does not reserve the next `Adventure_` number. It waits up to 16 minutes. After an interruption, `pylon status <server>` still shows the progress.
 
 `pylon stop <server>` and `pylon restart <server>` disconnect players. Type the exact server ID at the prompt. Noninteractive use requires a trailing `--yes`. Restart depends on a clean shutdown. The host handles saving, locking and startup preferences.
 
-Commands use the host revision read before confirmation. If the website or another operator changes it, inspect the new state before acting again. The CLI submits a change once and follows controller stages for up to five minutes. Ctrl-C stops waiting. A submitted operation may continue. After a timeout, interruption or uncertain reply, check `pylon status <server>` and `pylon logs <server>`. Running is a service state. Website probes can take longer to report players.
+Commands use the host revision read before confirmation. If the website or another operator changes it, inspect the new state before acting again. The CLI submits a change once and follows controller stages for up to five minutes (longer for `generate`). Ctrl-C stops waiting. A submitted operation may continue. After a timeout, interruption or uncertain reply, check `pylon status <server>` and `pylon logs <server>`. Running is a service state. Website probes can take longer to report players.
 
 ## Build and install on Linux
 

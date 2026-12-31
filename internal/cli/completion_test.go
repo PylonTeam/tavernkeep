@@ -40,7 +40,7 @@ check() {
         exit 1
     fi
 }
-check 'status start stop restart logs worlds select help' ''
+check 'status start stop restart logs worlds select generate help' ''
 check 'status start' sta
 check '--help' --
 check '' --c
@@ -51,14 +51,19 @@ check 'restart' help res
 check 'completion_test.go' --config completion_t
 check 'completion_test.go' --socket completion_t
 check 'adventure-1 adventure-2 duels-1' status ''
-for cmd in status start stop restart worlds select logs; do
+for cmd in status start stop restart worlds select generate logs; do
     check 'adventure-1 adventure-2' "$cmd" adv
 done
 check "$world" select adventure-1 0
 check 'abcdef012345' select adventure-1 a
 check "$world" --config 'host config' --socket /tmp/host.sock select adventure-1 012
-check 'status start stop restart logs worlds select help' --config 'host config' --socket /tmp/host.sock ''
+check 'status start stop restart logs worlds select generate help' --config 'host config' --socket /tmp/host.sock ''
 check '' select --bad ''
+check '' generate adventure-1 ''
+check '--difficulty --evil --seed --help' generate adventure-1 World ''
+check 'classic expert master journey' generate adventure-1 World --difficulty ''
+check 'corruption crimson' generate adventure-1 World --difficulty expert --evil c
+check '' generate adventure-1 World --seed ''
 check '' select adventure-1 '$(echo oops)'
 for cmd in stop restart; do
     check '' "$cmd" adventure-1 ''

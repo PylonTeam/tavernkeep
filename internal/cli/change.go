@@ -104,7 +104,11 @@ func (a app) change(ctx context.Context, s server, cmd, world string, yes bool) 
 }
 
 func (a app) wait(ctx context.Context, s server, cmd, world string, st gamehost.Status) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	limit := 5 * time.Minute
+	if cmd == "generate" {
+		limit = 16 * time.Minute // The host gives up after 15.
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	start := time.Now()
 	tick := time.NewTicker(a.poll)
@@ -115,6 +119,12 @@ func (a app) wait(ctx context.Context, s server, cmd, world string, st gamehost.
 	}
 	last := ""
 	for {
+		// The host selects a finished world. Its state can return to crashed
+		// if the last game failed, so only the selection confirms success.
+		if cmd == "generate" && st.State != "generating" && selected(st) == world {
+			fmt.Fprintf(a.out, "%s  Created  %s\nRun pylon start %s to use it.\n", s.ID, clean(world), s.ID)
+			return nil
+		}
 		if st.Problem != "" && !st.GenerationOnly {
 			return fmt.Errorf("%s: %s Check pylon status %s", s.ID, clean(st.Problem), s.ID)
 		}
@@ -126,13 +136,20 @@ func (a app) wait(ctx context.Context, s server, cmd, world string, st gamehost.
 			return nil
 		}
 		pending := cmd == "stop" && st.State == "stopping" || cmd == "restart" && st.State == "restarting" ||
-			cmd != "stop" && (st.State == "starting" || st.State == "running")
+			cmd == "generate" && st.State == "generating" ||
+			(cmd == "start" || cmd == "restart") && (st.State == "starting" || st.State == "running")
 		if !pending {
 			return fmt.Errorf("unexpected state %q after %s. Check pylon status %s", st.State, cmd, s.ID)
 		}
 		note := clean(st.State)
 		if st.Stage != "" {
 			note = "loading " + clean(st.Stage)
+		}
+		if g := st.Generation; g != nil && g.Message != "" {
+			note = clean(g.Message)
+			if a.progress {
+				note = stage(st)
+			}
 		}
 		elapsed := time.Since(start).Truncate(time.Second)
 		if a.progress {
