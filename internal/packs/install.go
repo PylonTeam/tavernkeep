@@ -5,8 +5,12 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
 
 	"resin/tavernkeep/internal/worldgen"
 )
@@ -67,14 +71,109 @@ func writeSnapshot(dest string, files []file) error {
 	return nil
 }
 
-func replace(root *os.Root, path string, data []byte) error {
+// A slot may reference immutable binaries. Releases, uploads and all writable
+// tML state (including enabled.json) still require real files.
+type slotFile struct {
+	data []byte
+	link string
+}
+
+type change struct {
+	path          string
+	before, after slotFile
+}
+
+var releaseID = regexp.MustCompile(`^[a-f0-9]{64}$`)
+
+// Never read through a game-owned link. Only recognize an earlier install
+// pointing at the same filename in the same mode's controller-owned store.
+func installedLinks(root *os.Root, releases string) (map[string]string, error) {
+	entries, err := fs.ReadDir(root.FS(), "Mods")
+	if err != nil {
+		return nil, err
+	}
+	links := make(map[string]string)
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".tmod") || entry.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		path := "Mods/" + entry.Name()
+		target, err := root.Readlink(path)
+		dir := filepath.Dir(filepath.Dir(target))
+		if err != nil || !ValidUpload(entry.Name()) || !releaseID.MatchString(filepath.Base(dir)) ||
+			filepath.Dir(dir) != releases || target != filepath.Join(dir, path) {
+			return nil, fmt.Errorf("unsafe installed mod link %s", path)
+		}
+		for _, folder := range []string{dir, filepath.Join(dir, "Mods")} {
+			if st, err := os.Lstat(folder); err != nil || !st.IsDir() {
+				return nil, fmt.Errorf("invalid release directory for %s", path)
+			}
+		}
+		if st, err := os.Lstat(target); err != nil || !st.Mode().IsRegular() {
+			return nil, fmt.Errorf("invalid release file for %s", path)
+		}
+		links[path] = target
+	}
+	return links, nil
+}
+
+func replace(root *os.Root, path string, f slotFile) error {
+	if f.link == "" && f.data == nil {
+		return root.Remove(path)
+	}
 	tmp := filepath.Join(filepath.Dir(path), ".install-"+rand.Text())
-	if err := writeNew(root, tmp, data); err != nil {
+	var err error
+	if f.link != "" {
+		err = root.Symlink(f.link, tmp)
+	} else {
+		err = writeNew(root, tmp, f.data)
+	}
+	if err != nil {
 		return err
 	}
 	if err := root.Rename(tmp, path); err != nil {
 		root.Remove(tmp)
 		return err
+	}
+	return nil
+}
+
+func applyChanges(root *os.Root, changes []change) error {
+	for i, c := range changes {
+		if err := replace(root, c.path, c.after); err != nil {
+			for j := i - 1; j >= 0; j-- {
+				done := changes[j]
+				err = errors.Join(err, replace(root, done.path, done.before))
+			}
+			return fmt.Errorf("install %s: %w", c.path, err)
+		}
+	}
+	return nil
+}
+
+func backupChanges(dir string, changes []change) error {
+	var old []file
+	for _, c := range changes {
+		// During the first migration the release already preserves identical
+		// bytes. Retain them in memory for rollback without duplicating them.
+		if c.before.data != nil && !bytes.Equal(c.before.data, c.after.data) {
+			old = append(old, file{c.path, c.before.data})
+		}
+	}
+	if err := writeSnapshot(dir, old); err != nil {
+		return err
+	}
+	root, err := openDir(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	for _, c := range changes {
+		if c.before.link != "" {
+			if err := root.Symlink(c.before.link, c.path); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
@@ -95,8 +194,18 @@ func InstallVerified(packDir, saveDir, backupDir, id, world string) error {
 	if err := folders(root); err != nil {
 		return err
 	}
-	var old, changes []file
-	previous := map[string][]byte{}
+	// Only managed, content-addressed releases have persistent paths. Private
+	// staging folders and non-Linux installations continue to use copies.
+	shared := runtime.GOOS == "linux" && filepath.IsAbs(packDir) &&
+		filepath.Base(filepath.Dir(packDir)) == "releases" && filepath.Base(packDir) == id
+	var links map[string]string
+	if shared {
+		links, err = installedLinks(root, filepath.Dir(packDir))
+		if err != nil {
+			return err
+		}
+	}
+	var changes []change
 	total := 0
 	for _, f := range files {
 		if f.path == "ModConfigs/AtlasGen_WorldConfig.json" && world != "" {
@@ -105,39 +214,40 @@ func InstallVerified(packDir, saveDir, backupDir, id, world string) error {
 				return err
 			}
 		}
-		data, err := readFile(root, f.path)
-		if err == nil {
-			if bytes.Equal(data, f.data) {
+		c := change{path: f.path, after: slotFile{data: f.data}}
+		if shared && strings.HasSuffix(f.path, ".tmod") {
+			c.after.link = filepath.Join(packDir, f.path)
+		}
+		if target, ok := links[f.path]; ok {
+			delete(links, f.path)
+			if target == c.after.link {
+				continue
+			}
+			c.before.link = target
+		} else if data, err := readFile(root, f.path); err == nil {
+			if c.after.link == "" && bytes.Equal(data, f.data) {
 				continue
 			}
 			total += len(data)
 			if total > maxPack {
 				return errors.New("previous pack exceeds 256 MiB")
 			}
-			old = append(old, file{f.path, data})
-			previous[f.path] = data
+			c.before.data = data
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		changes = append(changes, f)
+		changes = append(changes, c)
+	}
+	// A rollback to a smaller package must not leave managed mods from a
+	// later release visible to tML. Unmanaged files are left untouched.
+	for path, target := range links {
+		changes = append(changes, change{path: path, before: slotFile{link: target}})
 	}
 	if len(changes) == 0 {
 		return nil
 	}
-	if err = writeSnapshot(backupDir, old); err != nil {
+	if err = backupChanges(backupDir, changes); err != nil {
 		return fmt.Errorf("back up previous pack: %w", err)
 	}
-	for i, f := range changes {
-		if err := replace(root, f.path, f.data); err != nil {
-			for _, done := range changes[:i] {
-				if data, exists := previous[done.path]; exists {
-					err = errors.Join(err, replace(root, done.path, data))
-				} else {
-					err = errors.Join(err, root.Remove(done.path))
-				}
-			}
-			return fmt.Errorf("install %s: %w", f.path, err)
-		}
-	}
-	return nil
+	return applyChanges(root, changes)
 }

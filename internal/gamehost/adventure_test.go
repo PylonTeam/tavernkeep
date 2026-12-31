@@ -1,6 +1,7 @@
 package gamehost
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"os"
@@ -126,13 +127,21 @@ func TestAdventureGenerationKeepsFullHostingPack(t *testing.T) {
 	if source != release || next.Problem != "" || len(next.Worlds) != 1 || next.Selected != next.Worlds[0].ID {
 		t.Fatalf("generation used %q, status %+v", source, next)
 	}
-	if err := installAssigned(cfg.PackRoot, server, next.Worlds[0].file); err != nil {
+	if err := PreparePack(cfg, server.ID); err != nil {
 		t.Fatal(err)
 	}
-	// The package ID covers enabled.json, all mod binaries and both configs.
-	for _, dir := range []string{release, filepath.Dir(server.WorldDir)} {
-		if err := packs.Verify(dir, view.Active.ID); err != nil {
-			t.Fatalf("full hosting package changed in %s: %v", dir, err)
+	if err := packs.Verify(release, view.Active.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Linux shares the verified binaries. Saves also contain writable files.
+	for _, file := range []string{"Mods/enabled.json", "Mods/AtlasGen.tmod", "Mods/PvPAdventure.tmod",
+		"ModConfigs/AtlasGen_WorldConfig.json", "ModConfigs/PvPAdventure_ServerConfig.json"} {
+		want, err := os.ReadFile(filepath.Join(release, file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(filepath.Join(filepath.Dir(server.WorldDir), file)); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("gameplay file %s differs from release: %v", file, err)
 		}
 	}
 

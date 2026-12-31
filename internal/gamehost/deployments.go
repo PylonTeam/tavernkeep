@@ -102,7 +102,8 @@ func (d *change) read(r *http.Request) error {
 			return errors.New("Unknown deployment field.")
 		}
 	}
-	if (d.action == "stage" || d.action == "init") != (len(d.files) > 0) || (d.action == "deploy") != (len(d.targets) > 0) {
+	targeted := d.action == "deploy" || d.action == "override" || d.action == "inherit"
+	if (d.action == "stage" || d.action == "init") != (len(d.files) > 0) || targeted != (len(d.targets) > 0) {
 		return errors.New("Choose files to stage or servers to deploy to.")
 	}
 	if d.action == "toggle" {
@@ -213,6 +214,7 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 
 func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor string) error {
 	destination := dir
+	previous := idx.Active
 	selected := idx.selected()
 	entry := Audit{At: time.Now().UnixMilli(), Actor: actor, Action: d.action, Targets: []string{}, Files: d.files}
 	switch d.action {
@@ -284,7 +286,20 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 			return errors.New("There is no staged package.")
 		}
 		entry.Release, entry.Result, idx.Staged = idx.Staged, "discarded", ""
-	case "deploy":
+	case "apply", "override", "inherit", "deploy":
+		if (d.action == "apply" || d.action == "override") && idx.Staged == "" {
+			return errors.New("Stage changes first.")
+		}
+		if d.action == "inherit" && idx.Staged != "" {
+			return errors.New("Apply or discard staged changes first.")
+		}
+		if d.action == "apply" {
+			for _, s := range h.config.Servers {
+				if gameMode(s.ID) == d.mode && idx.assigned(s.ID) == previous {
+					d.targets = append(d.targets, s.ID)
+				}
+			}
+		}
 		if err := packs.Verify(releaseDir(dir, selected), selected); err != nil {
 			return err
 		}
@@ -296,7 +311,12 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 			entry.Targets = append(entry.Targets, id)
 			idx.Assigned[id] = selected
 		}
-		idx.Active, idx.Staged = selected, ""
+		// Older clients explicitly select servers and promote the draft.
+		// Only the new override action creates a separate test release.
+		if d.action == "apply" || d.action == "deploy" {
+			idx.Active = selected
+		}
+		idx.Staged = ""
 		entry.Release, entry.Result = selected, "assigned"
 	default:
 		return errors.New("Unsupported deployment action.")
@@ -318,7 +338,15 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 	if err != nil {
 		return err
 	}
+	if previous != idx.Active {
+		if err = linkDefault(dir, idx.Active); err != nil {
+			return err
+		}
+	}
 	if err = replaceFile(filepath.Join(dir, "index.json"), data); err != nil {
+		if previous != "" && previous != idx.Active {
+			return errors.Join(err, linkDefault(dir, previous))
+		}
 		return err
 	}
 	if d.action == "init" {

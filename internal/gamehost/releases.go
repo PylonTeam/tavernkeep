@@ -52,6 +52,7 @@ type ModConfig struct {
 type Assignment struct {
 	ID        string          `json:"id"`
 	Port      int             `json:"port"`
+	Override  bool            `json:"override"`
 	Assigned  packs.Manifest  `json:"assigned"`
 	Installed *packs.Manifest `json:"installed,omitempty"`
 	Running   []packs.Mod     `json:"running,omitempty"`
@@ -70,6 +71,15 @@ type releaseIndex struct {
 func (idx *releaseIndex) selected() string {
 	if idx.Staged != "" {
 		return idx.Staged
+	}
+	return idx.Active
+}
+
+// Keep explicit IDs for existing launchers. Different IDs are pins. New
+// slots inherit the default without requiring an import or a deployment.
+func (idx *releaseIndex) assigned(id string) string {
+	if release, ok := idx.Assigned[id]; ok {
+		return release
 	}
 	return idx.Active
 }
@@ -106,8 +116,7 @@ func assignedPack(root, id string) (string, string, error) {
 	}
 	dir := filepath.Join(root, gameMode(id))
 	index, err := loadIndex(dir)
-	// Allow enabling gamemodes one at a time. Never reinterpret a missing
-	// assignment in an initialized mode as permission to use another pack.
+	// Allow enabling gamemodes one at a time.
 	if errors.Is(err, errUnseeded) {
 		if _, statErr := os.Stat(filepath.Join(dir, "releases")); os.IsNotExist(statErr) {
 			return "", "", nil
@@ -117,7 +126,7 @@ func assignedPack(root, id string) (string, string, error) {
 	if err != nil {
 		return "", "", errors.New("Cannot read the gamemode package index.")
 	}
-	release := index.Assigned[id]
+	release := index.assigned(id)
 	if !validRelease.MatchString(release) {
 		return "", "", errors.New("Assign a package to this server first.")
 	}
@@ -214,8 +223,9 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 		if gameMode(cfg.ID) != mode {
 			continue
 		}
-		row := Assignment{ID: cfg.ID, Port: cfg.Port}
-		if id := index.Assigned[cfg.ID]; id != "" {
+		id := index.assigned(cfg.ID)
+		row := Assignment{ID: cfg.ID, Port: cfg.Port, Assigned: view.Active, Override: id != index.Active}
+		if row.Override {
 			if row.Assigned, err = manifest(dir, id); err != nil {
 				return view, err
 			}
