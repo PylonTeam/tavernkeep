@@ -76,20 +76,26 @@ func TestAdminHost(t *testing.T) {
 	if !strings.Contains(body, `"health":{"cpuPercent":121.5,"memoryBytes":4294967296,"memoryTotalBytes":68719476736}`) {
 		t.Fatal(body)
 	}
-	// A match is recorded while the form is open. The browser's proposed name is stale.
+	// A match is recorded while the form is open. Only an untouched suggestion advances.
 	_, err := f.db.Exec(`INSERT INTO match(start,end,game_mode,official_identity_subject,official_identity_fingerprint)
     VALUES(1,2,'pvpa','local','test'),(2,3,'arenas','local','test')`)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const gen = `{"revision":"r","options":{"name":"Adventure_1","seed":"a","size":"small","difficulty":"classic","evil":"random"}}`
-	check(200, admin, webOrigin, id, "host.generate", gen)
-	if h.calls[1].Action != "host.read" || h.calls[2].Options.Name != "Adventure_2" || h.calls[2].Options.Seed != "a" {
+	for _, name := range []string{"Winter Run", "Adventure_1"} {
+		check(200, admin, webOrigin, id, "host.generate", strings.Replace(gen, "Adventure_1", name, 1))
+		if got := h.calls[len(h.calls)-1].Options.Name; got != name {
+			t.Fatalf("submitted %q, got %q", name, got)
+		}
+	}
+	check(200, admin, webOrigin, id, "host.generate", strings.Replace(gen, `"name":"Adventure_1",`, "", 1))
+	if h.calls[3].Action != "host.read" || h.calls[4].Options.Name != "Adventure_2" || h.calls[4].Options.Seed != "a" {
 		t.Fatal(h.calls)
 	}
 	check(200, admin, webOrigin, "duels-1", "host.generate", gen)
-	if h.calls[3].Options.Name != "Adventure_1" || h.calls[3].Port != 7791 {
-		t.Fatal(h.calls[3])
+	if h.calls[5].Options.Name != "Adventure_1" || h.calls[5].Port != 7791 {
+		t.Fatal(h.calls[5])
 	}
 	h.err = errors.New("changed")
 	check(409, admin, webOrigin, id, "host.select", `{"revision":"r","world":"w"}`)
@@ -99,7 +105,7 @@ func TestAdminHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(403, admin, webOrigin, id, "host.generate", gen)
-	if len(h.calls) != 6 {
+	if len(h.calls) != 8 {
 		t.Fatal("revoked session reached host")
 	}
 }

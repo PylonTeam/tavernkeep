@@ -88,10 +88,10 @@ Use lowercase values for size (small, medium, large), difficulty (journey,
 classic, expert, master) and evil (random, corruption, crimson). When
 `atlas: {width, height}` is present, send `size: "atlas"`. Dimensions come
 from the assigned package. A blank seed requests a random seed. On Adventure,
-Tavernkeep overrides the submitted name. `nextName` previews the first number
-above the completed Adventure count, existing numbered saves and prior SQLite
-reservations. Reservation happens before dispatch. Interrupted or rejected
-requests can leave gaps so an uncertain allocation is never reused.
+`nextName` suggests the first number above the completed Adventure count,
+existing numbered saves and prior SQLite reservations. Omit `name` or leave it
+empty to reserve the next number at generation time. An explicit name is used
+as submitted and skips reservation. Interrupted automatic requests can leave gaps.
 
 Each successful request returns `revision`, `state`, `worlds`, `selected`,
 `canGenerate` and optional `problem` or `nextName`. Each world contains an

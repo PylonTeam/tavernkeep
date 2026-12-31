@@ -71,7 +71,7 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 			return
 		}
 		var nextName string
-		if adventure && cmd.Action == "host.generate" {
+		if adventure && cmd.Action == "host.generate" && cmd.Options.Name == "" {
 			// Check the revision and the floor across pre-existing world folders
 			// before committing a number. The host rechecks the revision on write.
 			current, err := host.Send(req.Context(), gamehost.Request{Server: cmd.Server, Port: cmd.Port, Action: "host.read"})
@@ -83,7 +83,7 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 				c.JSON(409, gin.H{"error": "Server state changed. Refresh and try again."})
 				return
 			}
-			cmd.Options.Name = "Adventure_1"
+			cmd.Options.Name = "Adventure_1" // Validate the other settings before reserving a number.
 			if worldgen.Validate(*cmd.Options) != nil || (current.Atlas != nil) != (cmd.Options.Size == "atlas") {
 				c.JSON(400, gin.H{"error": "Invalid world settings. Refresh and check the options."})
 				return
