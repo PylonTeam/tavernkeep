@@ -79,8 +79,22 @@ func saveMapReplay(ctx context.Context, id int64, m *completedMap) error {
 
 func mapReplayHandler(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Query("id"), 10, 64)
-	part, partErr := strconv.Atoi(c.DefaultQuery("part", "0"))
-	if err != nil || id <= 0 || partErr != nil || part < 0 {
+	if err != nil || id <= 0 {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	serveMapReplay(c, id, "public, max-age=86400")
+}
+
+func adminMapReplayHandler(c *gin.Context) {
+	if id, ok := matchLogID(c); ok {
+		serveMapReplay(c, id, "private, no-store")
+	}
+}
+
+func serveMapReplay(c *gin.Context, id int64, cacheControl string) {
+	part, err := strconv.Atoi(c.DefaultQuery("part", "0"))
+	if err != nil || part < 0 {
 		c.AbortWithStatus(http.StatusBadRequest)
 		return
 	}
@@ -104,7 +118,7 @@ func mapReplayHandler(c *gin.Context) {
 		return
 	}
 	defer object.Body.Close()
-	c.Header("Cache-Control", "public, max-age=86400")
+	c.Header("Cache-Control", cacheControl)
 	c.Header("Content-Encoding", "gzip")
 	c.Header("Content-Type", "application/json")
 	c.Header("X-Content-Type-Options", "nosniff")

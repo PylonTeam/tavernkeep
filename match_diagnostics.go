@@ -236,6 +236,12 @@ func serveMatchDiagnosticsQuery(c *gin.Context) bool {
 	return false
 }
 
+func adminMatchDiagnosticsHandler(c *gin.Context) {
+	if id, ok := matchLogID(c); ok {
+		getMatchDiagnostics(c, id)
+	}
+}
+
 func getMatchDiagnostics(c *gin.Context, matchID int64) {
 	// Recheck immediately after an import, even if a visitor previously received a 404.
 	c.Header("Cache-Control", "no-store")

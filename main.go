@@ -252,6 +252,7 @@ func main() {
 	}
 	registerServerHost(r, web, host)
 	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
+	registerPrivateMatchReads(r, web)
 	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 	registerLive(r, web)
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)

@@ -210,6 +210,8 @@ existing replay bucket. Keep the prefix private. After all parts are stored
 and the 90-second spectator delay has passed, history includes
 `hasMapReplay: true`. `GET /map-replay/v1?id=<match ID>` returns the first
 part as gzip-encoded JSON. Add `&part=<zero-based index>` for another part.
+Website admins can read the same parts from
+`GET /admin/map-replays/<match ID>?part=<index>` with credentials.
 Malformed parameters return 400. Missing, unreleased and out-of-range
 parts return 404. Storage errors return 503.
 
@@ -281,6 +283,13 @@ Restrict anonymous bucket access to the public `replay/` prefix. All
 objects under `match-logs/`, including old `match-logs/v2/` attachments,
 must have private ACLs. Check that unauthenticated requests to previously
 shared links are denied and that Tavernkeep can still read the objects.
+
+### Match diagnostics (admins only)
+
+`GET /admin/match-diagnostics/:id` with website credentials returns one
+match's server performance, player ping, hardware and optional timeline.
+A malformed ID returns 400. A match without diagnostics returns 404.
+A guest or Player receives 403. Responses are never cached.
 
 ## Community servers
 
