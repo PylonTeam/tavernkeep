@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 
@@ -60,9 +59,7 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}
-			defer func() {
-				log.Printf("admin=%s server=%s action=%s status=%d", c.GetString("webAdmin"), cmd.Server, cmd.Action, c.Writer.Status())
-			}()
+			defer auth.audit(c, cmd.Server, cmd.Action)
 		default:
 			c.AbortWithStatus(http.StatusBadRequest)
 			return

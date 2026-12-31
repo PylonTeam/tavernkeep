@@ -220,10 +220,17 @@ func (a *webAuth) createSession(ctx context.Context, id, token, old string) erro
 
 // Read the file on each check so edits take effect even for existing sessions.
 func (a *webAuth) isAdmin(id string) bool {
-	data, err := os.ReadFile(a.idsFile)
+	return listedSteamID(a.idsFile, id)
+}
+
+func listedSteamID(path, id string) bool {
+	if id == "" {
+		return false
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("Failed to read admin Steam IDs: %v", err)
+			log.Printf("Failed to read Steam ID list: %v", err)
 		}
 		return false
 	}

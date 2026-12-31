@@ -107,6 +107,24 @@ The controller rejects stale revisions with 409. An unconfigured or
 unreachable socket returns 503. Recheck state before retrying a write.
 See the [Linux setup and recovery guide](deploy/README.md).
 
+### Deployment Manager
+
+`GET /admin/deployments?mode=adventure` also accepts `arenas` or `duels`.
+Same web session and admin check as the Host tab. The response includes
+`mode`, `revision`, `canDeploy`, `active`, optional `staged`, `servers` and
+`history`. Each release lists its content ID, enabled mods with versions and
+tModLoader hashes, and config filenames. Each server has its own `assigned`
+release, optional last `installed` release and a fresh `running` mod list
+when the game reports one. Compare the first 12 hex digits with the probe.
+
+`POST /admin/deployments` additionally requires membership in the operator's
+`secret/deploy_steam_ids.txt`. Send multipart fields `mode`, `revision` and
+`action`. For `stage`, repeat `files` with flat .tmod or mod config JSON names.
+For `deploy`, repeat `targets` with distinct server IDs of the same mode.
+`discard` clears the draft. The response has the GET shape. Stale revisions
+return 409. Never automatically retry a write. No action restarts a game.
+See the [deployment guide](deploy/deployments.md) for privileges and limits.
+
 ### Browser map replays
 
 An official server running updated Pylon and PylonMatch with `-live` sends

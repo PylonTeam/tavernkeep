@@ -44,16 +44,13 @@ func readText(r *bufio.Reader) (string, error) {
 	return string(b), err
 }
 
-func verifyWorld(path string, o Options) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
+type metadata struct {
+	worldSettings
+	name, seed string
+	footer     int64
+}
+
+func (m *metadata) read(f *os.File, length int64) error {
 	var h fileHeader
 	if err := binary.Read(f, binary.LittleEndian, &h); err != nil {
 		return err
@@ -63,26 +60,45 @@ func verifyWorld(path string, o Options) error {
 	}
 	prev := int64(binary.Size(h))
 	for _, end := range h.Sections {
-		if int64(end) <= prev || int64(end) >= info.Size() {
+		if int64(end) <= prev || int64(end) >= length {
 			return errors.New("invalid world section offsets")
 		}
 		prev = int64(end)
 	}
 	start := int64(h.Sections[0])
 	header := bufio.NewReader(io.NewSectionReader(f, start, int64(h.Sections[1])-start))
-	name, err := readText(header)
-	if err != nil || name != o.Name {
-		return errors.New("unexpected world name")
-	}
-	seed, err := readText(header)
-	if err != nil || seed == "" || (o.Seed != "" && seed != o.Seed) {
-		return errors.New("unexpected world seed")
-	}
-	var settings worldSettings
-	if err := binary.Read(header, binary.LittleEndian, &settings); err != nil {
+	m.footer = prev
+	var err error
+	if m.name, err = readText(header); err != nil {
 		return err
 	}
+	if m.seed, err = readText(header); err != nil {
+		return err
+	}
+	return binary.Read(header, binary.LittleEndian, &m.worldSettings)
+}
+
+func verifyWorld(path string, o Options) error {
 	size := sizes[o.Size]
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	var settings metadata
+	if err = settings.read(f, info.Size()); err != nil {
+		return err
+	}
+	if settings.name != o.Name {
+		return errors.New("unexpected world name")
+	}
+	if settings.seed == "" || (o.Seed != "" && settings.seed != o.Seed) {
+		return errors.New("unexpected world seed")
+	}
 	if int(settings.Width) != size.width || int(settings.Height) != size.height || int(settings.Difficulty) != difficulties[o.Difficulty]-1 {
 		return errors.New("unexpected world size or difficulty")
 	}
@@ -91,14 +107,14 @@ func verifyWorld(path string, o Options) error {
 	}
 
 	// The footer is written last and repeats the name and ID.
-	footer := bufio.NewReader(io.NewSectionReader(f, prev, info.Size()-prev))
+	footer := bufio.NewReader(io.NewSectionReader(f, settings.footer, info.Size()-settings.footer))
 	marker, err := footer.ReadByte()
 	if err != nil || marker != 1 {
 		return errors.New("missing world footer")
 	}
 	finalName, err := readText(footer)
 	var finalID int32
-	if err != nil || finalName != name || binary.Read(footer, binary.LittleEndian, &finalID) != nil || finalID != settings.ID {
+	if err != nil || finalName != settings.name || binary.Read(footer, binary.LittleEndian, &finalID) != nil || finalID != settings.ID {
 		return errors.New("inconsistent world footer")
 	}
 	if _, err := footer.ReadByte(); err != io.EOF {

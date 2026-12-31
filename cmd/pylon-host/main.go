@@ -65,7 +65,7 @@ func run(ctx context.Context, configPath, socket, game string) error {
 		return err
 	}
 
-	srv := &http.Server{Handler: host, ReadTimeout: 5 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second}
+	srv := &http.Server{Handler: host, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 4 * time.Minute, IdleTimeout: 30 * time.Second}
 	host.AutoStart()
 	go func() { <-ctx.Done(); srv.Close() }()
 	if err := srv.Serve(listener); err != http.ErrServerClosed {

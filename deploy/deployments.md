@@ -1,0 +1,108 @@
+# Shared gamemode packages
+
+Use **Servers → Deployments** to stage files once for Adventure, Arenas or
+Duels. **Deploy** assigns the reviewed package to the selected servers.
+They pick it up at their next start. Other servers keep their assignments.
+The website never starts, stops or tests games as part of an upload.
+Use **Host** for a separate, deliberate restart.
+
+## Before enabling uploads
+
+- Use the paths in [the host config](pylon-host.example.json) or adjust
+  the examples below to match your installation. Install the updated
+  `pylon-host` binary for both the controller and game units, and update
+  Tavernkeep with the same revision. Back up the DB and each instance's
+  Mods, ModConfigs, Worlds and ErkySSC directories before migration.
+- Set `"packRoot": "/pylon/gamemodes"` in `/etc/pylon/host.json`. The
+  parent must be controlled by root. Create the package directory once with
+  `install -d -o pylon-host -g pylon-worlds -m 2750 /pylon/gamemodes`.
+  Preserve the setgid bit so the game account can read releases and cannot
+  change them. Keep the existing `pylon-control` socket private.
+- Each launch must supply `-tmlsavedirectory /pylon/servers/<id>/save` and the
+  configured world directory must be its `Worlds` child. The game account
+  needs write access to this save directory, Mods and ModConfigs. Old rollout
+  scripts installed root-owned packages in sticky directories. During
+  maintenance with that slot stopped, check for links and give the game
+  account ownership of the real Mods and ModConfigs directories and their
+  files. Keep the runtime definitions, keys and controller data protected.
+  No startup script should recopy old configs over these files.
+- Keep the dedicated generator separate. Managed Adventure requires Linux
+  bubblewrap at `/usr/bin/bwrap`, permitted unprivileged user namespaces,
+  a matching tML runtime in `generator.dir` with a `tModLoader-Logs` directory,
+  and a complete Adventure package with AtlasGen enabled and
+  `AtlasGen_WorldConfig.json`. Only the generator runtime and system libraries
+  should be in the read-only mounts. Generation uses private networking,
+  a disposable save and no official key. Check these settings on a test
+  Linux host before enabling Adventure generation.
+- Use the existing `TAVERNKEEP_HOST_SOCKET` and configure the API reverse
+  proxy to permit 129 MiB only at `/admin/deployments` and an upstream
+  timeout of 180 seconds (see `nginx.conf`). Keep all uploads off public
+  static storage. Reload the controller and API in your maintenance window.
+- Every admin may view package status. Add only trusted release operators'
+  SteamID64 values to **both** `secret/admin_steam_ids.txt` and
+  `secret/deploy_steam_ids.txt` under Tavernkeep. These are private files,
+  one ID per line. A missing deployment list disables website writes.
+  There are still two site roles. A mod runs code with the privileges of
+  the game account, which may have access to other games' data and keys.
+  Anyone with local control socket access is also a trusted operator.
+  File checks do not establish authorship or runtime compatibility.
+
+## Import and operate
+
+Run the following on the Linux host as an operator with access to the
+source saves and controller socket. Choose an authoritative, backed-up
+instance for each mode. Review any existing differences first. Import
+reads enabled mods and matching config JSON only. It assigns that baseline
+to **every** configured instance of the mode for the next start.
+
+```sh
+python3 deploy/deploy.py init adventure --save /pylon/servers/adventure-1/save
+python3 deploy/deploy.py init arenas --save /pylon/servers/arenas-1/save
+python3 deploy/deploy.py init duels --save /pylon/servers/duels-1/save
+python3 deploy/deploy.py status adventure
+```
+
+Import is local-operator-only and refuses to replace an initialized mode.
+The old rollout scripts assume a fixed directory layout and pinned package
+hashes. Retire them once this workflow is enabled.
+
+The same CLI works on Windows or Linux with Python 3 and an SSH host alias.
+Files are read on the machine running the script. Remote calls need a known
+SSH host key and noninteractive authentication. The Unix socket client
+requires curl on the Linux host. The following example assigns one slot.
+
+```sh
+python deploy/deploy.py --ssh games stage adventure PvPFramework.tmod PvPFramework_ServerConfig.json
+python deploy/deploy.py --ssh games status adventure
+python deploy/deploy.py --ssh games deploy adventure --targets adventure-1
+```
+
+- Staging merges files into the current draft or active release. New mods
+  are enabled automatically. Use original filenames. Include dependencies
+  together. Upload at most 128 MiB at once, 1 MiB per config and 256 MiB per
+  assembled package. The controller checks metadata, declared dependency
+  versions, internal checksums, config ownership, JSON and AtlasGen limits.
+- Add `--revision <prefix>` with at least eight characters of the reviewed
+  revision to guard a CLI write. Use `discard adventure` to clear the draft.
+- Use `--targets adventure-1 adventure-3` or `--all` for a deployment. Once
+  assigned, the draft becomes active for future edits. Deploy again without a
+  draft to bring other slots up to that active package.
+- Only the CLI's explicit `--restart` requests immediate restarts of selected
+  running games. This disconnects players without a countdown. Stopped slots
+  stay stopped. Check Host and the game probe before calling a restart complete.
+- The runner verifies the assigned snapshot under the world lock, backs up
+  replaced files, then syncs the instance before tML launches. A failed
+  installation prevents launch. Existing worlds retain their own dimensions.
+  Old `atlas.py` launch wrappers are redundant on managed slots.
+- The package store is organized as `<packRoot>/<mode>/releases/<id>/`
+  with `Mods/` and `ModConfigs/` underneath. Use the website or CLI to make
+  changes. Editing immutable snapshots breaks their integrity checks.
+  `index.json` holds the active, staged and per-slot assignments and the last
+  50 deployment actions. Tavernkeep records website admin writes in SQLite.
+- The installed ID is recorded after synchronization. Until the first
+  managed start it is unknown. A running version comes from the game probe.
+  Monitor disk usage. Previous snapshots, including discarded drafts,
+  remain on disk. Keep referenced releases and the instance's
+  `save/.pylon-backups/` copies for recovery. To recover manually, stage
+  the known-good files as a new release, assign the intended targets and
+  restart them during maintenance. World and character files are separate.

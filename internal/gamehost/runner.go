@@ -37,10 +37,10 @@ func RunGame(ctx context.Context, cfg Config, id string) error {
 	if err != nil {
 		return err
 	}
-	return s.runGame(ctx)
+	return s.runGame(ctx, cfg.PackRoot)
 }
 
-func (s *instance) runGame(ctx context.Context) error {
+func (s *instance) runGame(ctx context.Context, packRoot string) error {
 	if s.problem != "" {
 		return errors.New(s.problem)
 	}
@@ -60,6 +60,9 @@ func (s *instance) runGame(ctx context.Context) error {
 	}
 	if !s.portFree() {
 		return fmt.Errorf("game port %d is in use", s.config.Port)
+	}
+	if err := installAssigned(packRoot, s.config, file); err != nil {
+		return fmt.Errorf("prepare assigned game files: %w", err)
 	}
 
 	launch := s.config.Launch

@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"strconv"
@@ -80,9 +79,7 @@ func registerServerCommands(r *gin.Engine, auth *webAuth) {
 				}
 			}
 			// Record the actor and outcome only. Never log item data or chat.
-			defer func() {
-				log.Printf("admin=%s server=%s action=%s status=%d", c.GetString("webAdmin"), id, action, c.Writer.Status())
-			}()
+			defer auth.audit(c, id, action)
 		default:
 			c.AbortWithStatus(http.StatusBadRequest)
 			return

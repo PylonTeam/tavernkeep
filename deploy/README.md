@@ -7,6 +7,10 @@ game. For example, `pylon-game@adventure-1.service` starts the same binary with
 `-game adventure-1`. Its only game child has a console pipe for saving on exit.
 Upgrading Tavernkeep or restarting the controller leaves running game units alone.
 
+For shared mods, file uploads, selective releases and AtlasGen see the
+[deployment guide](deployments.md). Hosts without `packRoot` keep their
+existing files and vanilla generator.
+
 ## Setup
 
 Tested with systemd 252, cgroup v2, D-Bus and Polkit on Debian 12. The
