@@ -16,7 +16,7 @@ import (
 var validID = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
 
 // The host never accepts unit names, arguments or executable paths from HTTP.
-const properties = "LoadState,ActiveState,Result,InvocationID,ActiveEnterTimestampMonotonic,CPUUsageNSec,MemoryCurrent,NRestarts"
+const properties = "LoadState,ActiveState,Result,InvocationID,ActiveEnterTimestampMonotonic,CPUUsageNSec,MemoryCurrent,NRestarts,MemoryMax,TasksMax,LimitNOFILE"
 
 type unitCommand func(context.Context, string, string) (unitStatus, error)
 
@@ -24,7 +24,10 @@ type unitStatus struct {
 	state, invocation, result string
 	entered                   uint64
 	cpu, memory, restarts     *uint64
+	limits                    unitLimits
 }
+
+type unitLimits struct{ memory, tasks, files string }
 
 func systemd(parent context.Context, id, action string) (unitStatus, error) {
 	if !validID.MatchString(id) {
@@ -79,6 +82,7 @@ func parseUnit(text string) (unitStatus, error) {
 		return unitStatus{}, errors.New("game unit missing or masked")
 	}
 	u := unitStatus{invocation: p["InvocationID"], result: p["Result"], cpu: counter(p["CPUUsageNSec"]), memory: counter(p["MemoryCurrent"]), restarts: counter(p["NRestarts"])}
+	u.limits = unitLimits{p["MemoryMax"], p["TasksMax"], p["LimitNOFILE"]}
 	if v := counter(p["ActiveEnterTimestampMonotonic"]); v != nil {
 		u.entered = *v
 	}

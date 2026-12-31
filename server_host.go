@@ -55,6 +55,11 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 		}
 		switch cmd.Action {
 		case "host.read":
+		case "host.info":
+			if cmd.Edit != (gamehost.Edit{}) {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
 		case "host.start", "host.stop", "host.restart", "host.select", "host.generate":
 			if cmd.Revision == "" || (cmd.Action == "host.select") != (cmd.World != "") || (cmd.Action == "host.generate") != (cmd.Options != nil) {
 				c.AbortWithStatus(http.StatusBadRequest)

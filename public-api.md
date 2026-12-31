@@ -79,6 +79,7 @@ configured server port. The browser never supplies a launch command or path.
 | Action | Payload |
 |---|---|
 | `host.read` | `{}` |
+| `host.info` | `{}` |
 | `host.start`, `host.stop`, `host.restart` | Current `revision` |
 | `host.select` | Current `revision` and an opaque `world` ID |
 | `host.generate` | Current `revision` and `options` with `name`, `seed`, `size`, `difficulty`, `evil` |
@@ -114,6 +115,38 @@ the Linux host's usable physical RAM shared by all services. Missing metrics
 are omitted. CPU needs two readings one to thirty seconds apart for the
 same invocation. The host samples only when queried. No metrics enter
 server rows or map feeds.
+
+The Info tab requests `host.info` every five seconds while visible. This
+read-only, admin-only action returns the current host state and available
+`health` metrics, omits the Adventure name preview and adds an optional
+`specs` array of `SpecGroup` objects. Each group and row includes a short
+help description. Values include display units.
+
+```ts
+type SpecGroup = {
+  title: string
+  help: string
+  rows: { label: string; value: string; help: string }[]
+}
+```
+
+| Group | Available details |
+|---|---|
+| System | Distribution, kernel, architecture, uptime, load, motherboard, firmware, virtualization and graphics |
+| Processor | CPU model, topology, NUMA nodes, clocks, caches and feature flags |
+| Memory | Usable and available RAM, page cache, swap, huge pages and memory modules with ECC mode |
+| Storage | Filesystem roles, formats, capacity, free space and disk models, types and sizes |
+| Network | Adapter models, link state, speed, duplex and MTU |
+| Limits | Game service memory, tasks and file descriptors, plus kernel memory and connection settings |
+
+Linux permissions and hardware support determine which rows appear.
+Specifications exclude device serials, network addresses, paths, process
+details and environment variables.
+
+Only `host.info` collects these specifications. The controller shares a
+30-second sample per configured game server and refreshes it on demand.
+Unit health is sampled separately on each read. HTTP responses use
+`Cache-Control: private, no-store`.
 
 The controller rejects stale revisions with 409. An unconfigured or
 unreachable socket returns 503. Recheck state before retrying a write.

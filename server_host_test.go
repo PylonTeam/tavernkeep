@@ -126,6 +126,38 @@ func TestAdminHostProgress(t *testing.T) {
 	}
 }
 
+func TestAdminHostInfo(t *testing.T) {
+	f := newWebAuthFixture(t)
+	h := &testHost{snapshot: &gamehost.Status{Revision: "r", State: "running", Health: &gamehost.Health{MemoryTotalBytes: 64000},
+		Specs: []gamehost.SpecGroup{{Title: "System", Help: "System details.", Rows: []gamehost.SpecRow{
+			{Label: "Kernel", Value: "6.1", Help: "Linux version."},
+		}}}}}
+	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), h)
+	admin := f.signIn(t, webAdminID)
+	for _, c := range []struct {
+		cookie          *http.Cookie
+		origin, payload string
+		code            int
+	}{
+		{nil, webOrigin, "{}", 403}, {f.signIn(t, webPlayerID), webOrigin, "{}", 403},
+		{admin, "https://example.org", "{}", 403}, {admin, webOrigin, `{"world":"x"}`, 400},
+		{admin, webOrigin, `{"path":"/etc"}`, 400},
+	} {
+		w := f.send(hostForm("adventure-1", "host.info", c.payload), c.cookie, c.origin)
+		if w.Code != c.code || len(h.calls) > 0 || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("unexpected host.info request: %d %v", w.Code, h.calls)
+		}
+	}
+	w := f.send(hostForm("adventure-1", "host.info", "{}"), admin, webOrigin)
+	body := w.Body.String()
+	if w.Code != 200 || len(h.calls) != 1 || h.calls[0].Action != "host.info" || h.calls[0].Port != 7777 ||
+		w.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(body, `"health":{"memoryTotalBytes":64000}`) ||
+		!strings.Contains(body, `"specs":[{"title":"System","help":"System details.","rows":[{"label":"Kernel","value":"6.1","help":"Linux version."}]}]`) ||
+		strings.Contains(body, "nextName") {
+		t.Fatal(w.Code, body, h.calls)
+	}
+}
+
 func TestHostDisabled(t *testing.T) {
 	f := newWebAuthFixture(t)
 	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), nil)

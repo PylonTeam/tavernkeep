@@ -20,3 +20,5 @@ func lockWorld(dir string) (func(), error) {
 func monotonicMicros() uint64 { return 0 }
 
 func hostMemoryBytes() uint64 { return 0 }
+
+func hostSpecs(Server, string, unitLimits) []SpecGroup { return nil }

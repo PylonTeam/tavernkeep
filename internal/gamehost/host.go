@@ -51,6 +51,7 @@ type Status struct {
 	Atlas          *Dimensions        `json:"atlas,omitempty"`
 	AdventureFloor int                `json:"adventureFloor,omitempty"`
 	Health         *Health            `json:"health,omitempty"`
+	Specs          []SpecGroup        `json:"specs,omitempty"`
 	Revision       string             `json:"revision"`
 	State          string             `json:"state"`
 	Stage          string             `json:"stage,omitempty"`
@@ -85,6 +86,8 @@ type instance struct {
 	generation                         *worldgen.Progress
 	sample                             cpuSample
 	cpu                                *float64
+	specs                              specCache
+	limits                             unitLimits
 }
 
 func New(config Config) (*Host, error) {
@@ -172,6 +175,7 @@ func (s *instance) transition(state, problem string) {
 
 func (s *instance) refresh() (*Health, error) {
 	if s.pending {
+		s.limits = unitLimits{}
 		return nil, nil
 	}
 	u, err := s.host.unit(s.host.ctx, s.config.ID, "show")
@@ -190,6 +194,7 @@ func (s *instance) refresh() (*Health, error) {
 		s.transition(u.state, problem)
 		s.invocation = u.invocation
 	}
+	s.limits = u.limits
 	return s.health(u, time.Now(), monotonicMicros()), nil
 }
 
@@ -198,8 +203,25 @@ func (h *Host) Apply(r Request) (Status, error) {
 	if s == nil || r.Port != s.config.Port {
 		return Status{}, errors.New("This server is not configured on the Linux host.")
 	}
+	info := r.Action == "host.info"
+	if info {
+		if r.Edit != (Edit{}) {
+			return Status{}, errors.New("Host information is read-only.")
+		}
+		r.Action = "host.read"
+	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	result, err := h.applyLocked(s, r)
+	limits := s.limits
+	s.mu.Unlock()
+	// Reading devices and filesystems must not hold up lifecycle operations.
+	if info && err == nil {
+		result.Specs = s.specs.get(s.config, h.config.PackRoot, limits)
+	}
+	return result, err
+}
+
+func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	if h.ctx.Err() != nil {
 		return Status{}, errors.New("Host is shutting down.")
 	}
