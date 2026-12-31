@@ -33,7 +33,7 @@ func (h *testDeploymentHost) Deploy(ctx context.Context, mode, actor, contentTyp
 		h.uploaded = string(data)
 		mode = "adventure"
 	}
-	return gamehost.Deployment{Mode: mode, Revision: "r", Servers: []gamehost.Assignment{{ID: "adventure-1"}, {ID: "adventure-2"}}}, 200, nil
+	return gamehost.Deployment{Mode: mode, Revision: "r", Servers: []gamehost.ServerPack{{ID: "adventure-1"}, {ID: "adventure-2"}}}, 200, nil
 }
 
 func TestDeploymentAccess(t *testing.T) {

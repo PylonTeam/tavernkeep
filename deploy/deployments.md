@@ -1,8 +1,7 @@
 # Shared gamemode packages
 
-Use **Servers → Admin → Mods** to stage files once for Adventure, Arenas or
-Duels. Each gamemode has a default package. Servers follow that default
-unless an operator overrides it for a specific server. Changes take effect
+Use **Servers → Admin → Deployments** to update the mods for Adventure, Arenas
+or Duels. Every server uses its gamemode's package. Changes take effect
 on the next start. Deployments leave running games online and stopped
 servers stopped.
 
@@ -51,22 +50,24 @@ servers stopped.
   Anyone with local control socket access is also a trusted operator.
   File checks do not establish authorship or runtime compatibility.
 
-## Mod Manager
+## Deployments window
 
-- Click **Enabled** or **Disabled** to stage a change. The controller checks
-  required dependencies and game mode rules. A disabled mod stays in the
-  package along with its settings. Uploading a replacement keeps its state.
-  Legacy imports include only enabled mods. Update the controller and game
-  runners together before staging disabled mods.
-- Open the gear to edit a mod's existing config. The form edits values in
-  the file. Use **Advanced JSON** to add fields or **Upload mod** to add a
-  new config. Keep secrets out of mod configs. Only deployment operators can
-  read their content. JSON checks cannot guarantee a mod accepts every value.
-- Click **GitHub** beside a mod or **Upload mod → Add from GitHub** to add
-  one. Confirm the preferred branch or select another and choose **Build &
-  stage**. Tavernkeep resolves commit IDs for the mod and its dependencies,
-  dispatches the PylonTeam/PylonDev workflow on main, verifies the returned
-  archive and submits one file to the same staging path used for uploads.
+- Use the **On** switch to turn a mod on or off. Mods that others need have
+  to stay on. A disabled mod stays in the package along with its settings.
+  Uploading a replacement keeps its state. Legacy imports include only
+  enabled mods. Update the controller and game runners together before
+  staging disabled mods.
+- Open the gear to edit a mod's existing config, then choose **Save config**.
+  Use **Edit JSON** to add fields or **Add mod** to add a new config file.
+  Keep secrets out of mod configs. Only deployment operators can read their
+  content. JSON checks cannot guarantee a mod accepts every value.
+- Changes wait in a shared draft until someone chooses **Apply** or
+  **Discard**.
+- Use **Add mod** to build a mod from GitHub. Confirm the preferred branch or
+  select another, then start the build. Tavernkeep resolves commit IDs for
+  the mod and its dependencies, dispatches the PylonTeam/PylonDev workflow on
+  main, verifies the returned archive and submits one file to the same
+  staging path used for uploads.
   If the pack changed, refresh and review it before starting a new build.
 
 ### Optional GitHub setup
@@ -123,19 +124,14 @@ python deploy/deploy.py --ssh games deploy adventure
   together. Upload at most 128 MiB at once, 1 MiB per config and 256 MiB per
   assembled package. The controller checks metadata, declared dependency
   versions, internal checksums, config ownership, JSON and AtlasGen limits.
-- Check `status adventure` for the default, draft and each server's installed
-  and next-start packages. Add `--revision <prefix>` with at least eight
+- Check `status adventure` for the default, the draft and the package each
+  server last installed. Add `--revision <prefix>` with at least eight
   characters of the reviewed revision to guard a CLI write.
-- `deploy adventure` makes the draft the default. Overrides stay in place
-  unless they match the new default, in which case those servers resume
-  following it. The legacy `--all` flag works only when no overrides exist.
-- With a draft, `deploy adventure --targets adventure-1 adventure-3` uses it
-  only for those servers. This consumes the draft and keeps the default.
-- Without a draft, the same `--targets` command returns those servers to
-  the current default and future updates. Use `discard adventure` to drop
-  an unwanted draft first.
+- `deploy adventure` makes the draft the default for every Adventure server.
+  To try it on one server first, restart only that server. Use
+  `discard adventure` to drop an unwanted draft.
 - Remove `--restart` from older scripts. The CLI rejects that option before
-  contacting the controller or changing any assignments. Schedule any
+  contacting the controller or changing any packages. Schedule any
   restart separately in **Host** between matches.
 - The runner verifies the assigned snapshot under the world lock, backs up
   replaced files, then syncs the instance before tML launches. A failed
@@ -144,13 +140,13 @@ python deploy/deploy.py --ssh games deploy adventure
 - `/pylon/gamemodes/<mode>/Mods` and `ModConfigs` are read-only links to
   the default package. Releases live under `<packRoot>/<mode>/releases/<id>/`.
   Use the website or CLI for changes. Editing snapshots breaks their integrity
-  checks. `index.json` records the default, draft, overrides and last 50
+  checks. `index.json` records the default, draft and last 50
   deployment actions. Tavernkeep records website admin writes in SQLite.
 - The installed ID is recorded after synchronization. Until the first
   managed start it is unknown. A running version comes from the game probe.
   Monitor disk usage. Previous snapshots, including discarded drafts,
   remain on disk. Keep referenced releases and the instance's
   `save/.pylon-backups/` copies for recovery. To recover manually, stage
-  the known-good files as a new release and assign the intended targets.
-  The rollback takes effect on their next start. World and character files
+  the known-good files as a new release and deploy it. The rollback takes
+  effect on each server's next start. World and character files
   are separate.

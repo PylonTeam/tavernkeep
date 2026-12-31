@@ -174,9 +174,9 @@ See the [Linux setup and recovery guide](deploy/README.md).
 Same web session and admin check as the Host tab. The response includes
 `mode`, `revision`, `canDeploy`, `active`, optional `staged`, `servers` and
 `history`. Each release lists its content ID, enabled mods with versions and
-tModLoader hashes, and config filenames. Each server has its own `assigned`
-release, optional last `installed` release and a fresh `running` mod list
-when the game reports one. Compare the first 12 hex digits with the probe.
+tModLoader hashes, and config filenames. Each server has an optional last
+`installed` release and a fresh `running` mod list when the game reports one.
+Compare the first 12 hex digits with the probe.
 
 `POST /admin/deployments` additionally requires membership in the operator's
 `secret/deploy_steam_ids.txt`. Send multipart fields `mode`, `revision` and
@@ -187,7 +187,7 @@ filename. New manifests can include `requiredBy` on individual mods.
 For `config`, send `name` with the exact config filename. This operator-only
 read returns the current deployment plus `config: {name, raw}`. Preserve the
 JSON text and upload edits as a file with `stage` and the reviewed revision.
-For `deploy`, repeat `targets` with distinct server IDs of the same mode.
+`apply` makes the draft the package for every server of the mode.
 `discard` clears the draft. The response has the GET shape. Stale revisions
 return 409. Never automatically retry a write. No action restarts a game.
 See the [deployment guide](deploy/deployments.md) for privileges and limits.

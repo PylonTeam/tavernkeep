@@ -37,7 +37,7 @@ type Deployment struct {
 	Revision  string          `json:"revision"`
 	Active    packs.Manifest  `json:"active"`
 	Staged    *packs.Manifest `json:"staged,omitempty"`
-	Servers   []Assignment    `json:"servers"`
+	Servers   []ServerPack    `json:"servers"`
 	History   []Audit         `json:"history"`
 	CanDeploy bool            `json:"canDeploy"`
 	Config    *ModConfig      `json:"config,omitempty"`
@@ -49,11 +49,9 @@ type ModConfig struct {
 	Raw  string `json:"raw"`
 }
 
-type Assignment struct {
+type ServerPack struct {
 	ID        string          `json:"id"`
 	Port      int             `json:"port"`
-	Override  bool            `json:"override"`
-	Assigned  packs.Manifest  `json:"assigned"`
 	Installed *packs.Manifest `json:"installed,omitempty"`
 	Running   []packs.Mod     `json:"running,omitempty"`
 }
@@ -61,25 +59,15 @@ type Assignment struct {
 // One atomically replaced file commits the entire selection. Readers never
 // need the controller to be running, including during automatic recovery.
 type releaseIndex struct {
-	Revision string            `json:"revision"`
-	Active   string            `json:"active"`
-	Staged   string            `json:"staged,omitempty"`
-	Assigned map[string]string `json:"assigned"`
-	History  []Audit           `json:"history"`
+	Revision string  `json:"revision"`
+	Active   string  `json:"active"`
+	Staged   string  `json:"staged,omitempty"`
+	History  []Audit `json:"history"`
 }
 
 func (idx *releaseIndex) selected() string {
 	if idx.Staged != "" {
 		return idx.Staged
-	}
-	return idx.Active
-}
-
-// Keep explicit IDs for existing launchers. Different IDs are pins. New
-// slots inherit the default without requiring an import or a deployment.
-func (idx *releaseIndex) assigned(id string) string {
-	if release, ok := idx.Assigned[id]; ok {
-		return release
 	}
 	return idx.Active
 }
@@ -102,7 +90,7 @@ func loadIndex(dir string) (releaseIndex, error) {
 		return index, err
 	}
 	if err = json.Unmarshal(data, &index); err != nil || !validRelease.MatchString(index.Active) ||
-		index.Staged != "" && !validRelease.MatchString(index.Staged) || index.Revision == "" || index.Assigned == nil {
+		index.Staged != "" && !validRelease.MatchString(index.Staged) || index.Revision == "" {
 		return index, errors.New("invalid package index")
 	}
 	return index, nil
@@ -110,6 +98,7 @@ func loadIndex(dir string) (releaseIndex, error) {
 
 func releaseDir(dir, id string) string { return filepath.Join(dir, "releases", id) }
 
+// Every server runs its gamemode's active pack.
 func assignedPack(root, id string) (string, string, error) {
 	if root == "" {
 		return "", "", nil
@@ -126,11 +115,7 @@ func assignedPack(root, id string) (string, string, error) {
 	if err != nil {
 		return "", "", errors.New("Cannot read the gamemode package index.")
 	}
-	release := index.assigned(id)
-	if !validRelease.MatchString(release) {
-		return "", "", errors.New("Assign a package to this server first.")
-	}
-	return release, releaseDir(dir, release), nil
+	return index.Active, releaseDir(dir, index.Active), nil
 }
 
 const installedFile = ".pylon-installed"
@@ -223,13 +208,7 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 		if gameMode(cfg.ID) != mode {
 			continue
 		}
-		id := index.assigned(cfg.ID)
-		row := Assignment{ID: cfg.ID, Port: cfg.Port, Assigned: view.Active, Override: id != index.Active}
-		if row.Override {
-			if row.Assigned, err = manifest(dir, id); err != nil {
-				return view, err
-			}
-		}
+		row := ServerPack{ID: cfg.ID, Port: cfg.Port}
 		if id := installedID(filepath.Dir(cfg.WorldDir)); id != "" {
 			if m, e := manifest(dir, id); e == nil {
 				row.Installed = &m

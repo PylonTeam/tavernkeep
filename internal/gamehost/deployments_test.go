@@ -34,7 +34,7 @@ func fixtureMod(name string) []byte {
 	return append(binary.LittleEndian.AppendUint32(append(header, make([]byte, 256)...), uint32(len(body))), body...)
 }
 
-func form(t *testing.T, action, revision string, files map[string][]byte, fields map[string]string, targets ...string) (string, io.Reader) {
+func form(t *testing.T, action, revision string, files map[string][]byte, fields map[string]string) (string, io.Reader) {
 	t.Helper()
 	buf := new(bytes.Buffer)
 	m := multipart.NewWriter(buf)
@@ -47,11 +47,6 @@ func form(t *testing.T, action, revision string, files map[string][]byte, fields
 	}
 	for key, value := range fields {
 		if err := m.WriteField(key, value); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for _, s := range targets {
-		if err := m.WriteField("targets", s); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -108,12 +103,12 @@ func TestDeploymentLifecycle(t *testing.T) {
 	root := cfg.Generator.Dir
 	var err error
 	ctx := context.Background()
-	send := func(code int, actor, action, revision string, files map[string][]byte, targets ...string) Deployment {
+	send := func(code int, actor, action, revision string, files map[string][]byte) Deployment {
 		t.Helper()
 		var body io.Reader
 		var content string
 		if action != "" {
-			content, body = form(t, action, revision, files, nil, targets...)
+			content, body = form(t, action, revision, files, nil)
 		}
 		view, got, err := client.Deploy(ctx, "adventure", actor, content, body)
 		if got != code || (err == nil) != (code == 200) {
@@ -160,14 +155,12 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if b.Staged == nil || b.Active.ID != a.Active.ID || b.Staged.ID == a.Active.ID || b.Servers[0].Installed.ID != a.Active.ID {
 		t.Fatal(b)
 	}
-	send(409, admin, "deploy", a.Revision, nil, one.ID)
-	send(409, admin, "deploy", b.Revision, nil, one.ID, "duels-1")
-	send(409, admin, "deploy", b.Revision, nil, one.ID, one.ID)
-	host.servers[one.ID].pending = true
-	send(409, admin, "deploy", b.Revision, nil, one.ID)
-	host.servers[one.ID].pending = false
-	c := send(200, admin, "deploy", b.Revision, nil, one.ID)
-	if c.Staged != nil || c.Servers[1].Assigned.ID != a.Active.ID || c.Servers[0].Assigned.ID != b.Staged.ID || c.Servers[0].Installed.ID != a.Active.ID || c.History[0].Actor != admin {
+	send(409, admin, "apply", a.Revision, nil)
+	host.servers[two.ID].pending = true
+	send(409, admin, "apply", b.Revision, nil)
+	host.servers[two.ID].pending = false
+	c := send(200, admin, "apply", b.Revision, nil)
+	if c.Staged != nil || c.Active.ID != b.Staged.ID || c.Servers[0].Installed.ID != a.Active.ID || c.History[0].Actor != admin {
 		t.Fatal(c)
 	}
 	if fake.operations() != "" {
@@ -197,12 +190,8 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if f.Staged != nil || f.Active.ID != c.Active.ID {
 		t.Fatal(f)
 	}
-	g := send(200, admin, "deploy", f.Revision, nil, two.ID)
-	if g.Servers[1].Assigned.ID != g.Active.ID || g.Servers[1].Installed.ID == g.Active.ID {
-		t.Fatal(g)
-	}
 	// Rejected mutations and package corruption must not change any game files.
-	if err = os.WriteFile(filepath.Join(cfg.PackRoot, "adventure", "releases", g.Active.ID, "ModConfigs", atlas), []byte("{}"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(cfg.PackRoot, "adventure", "releases", f.Active.ID, "ModConfigs", atlas), []byte("{}"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if err = installAssigned(cfg.PackRoot, two, ""); err == nil {
@@ -214,20 +203,20 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if files, _ := os.ReadDir(cfg.PackRoot); len(files) != 1 {
 		t.Fatal("temporary upload was retained")
 	}
-	if contents, _ := json.Marshal(g.History); strings.Contains(string(contents), "WorldWidth") {
+	if contents, _ := json.Marshal(f.History); strings.Contains(string(contents), "WorldWidth") {
 		t.Fatal("raw file in history")
 	}
 }
 
 func TestDeploymentModAndConfigEdits(t *testing.T) {
 	cfg, _, fake, client := deploymentFixture(t)
-	send := func(code int, action, revision string, fields map[string]string, files map[string][]byte, targets ...string) Deployment {
+	send := func(code int, action, revision string, fields map[string]string, files map[string][]byte) Deployment {
 		t.Helper()
 		actor := "76561198000000001"
 		if action == "init" {
 			actor = ""
 		}
-		content, body := form(t, action, revision, files, fields, targets...)
+		content, body := form(t, action, revision, files, fields)
 		view, got, err := client.Deploy(context.Background(), "adventure", actor, content, body)
 		if got != code || (err == nil) != (code == 200) {
 			t.Fatalf("action %q expected %d, got %d: %v", action, code, got, err)
@@ -285,9 +274,9 @@ func TestDeploymentModAndConfigEdits(t *testing.T) {
 	if v.Config == nil || v.Config.Raw != edited || v.Revision != e.Revision || len(v.History) != len(e.History) {
 		t.Fatal("staged config read changed revision, history or contents")
 	}
-	f := send(200, "deploy", e.Revision, nil, nil, cfg.Servers[0].ID)
-	if len(f.Active.Disabled) != 1 || len(f.Servers[0].Assigned.Disabled) != 1 || len(f.Servers[1].Assigned.Disabled) != 0 {
-		t.Fatal("unexpected assignments", f)
+	f := send(200, "apply", e.Revision, nil, nil)
+	if len(f.Active.Disabled) != 1 {
+		t.Fatal("unexpected active pack", f)
 	}
 	if err := installAssigned(cfg.PackRoot, cfg.Servers[0], ""); err != nil {
 		t.Fatal(err)
@@ -318,7 +307,7 @@ func TestDeploymentModAndConfigEdits(t *testing.T) {
 	// Upload appends Accessory after PvPAdventure, creating an unsorted list.
 	// Re-enabling the mod must recover the exact active content ID.
 	added = send(200, "stage", discarded.Revision, nil, add)
-	deployed := send(200, "deploy", added.Revision, nil, nil, cfg.Servers[0].ID)
+	deployed := send(200, "apply", added.Revision, nil, nil)
 	hidden = send(200, "toggle", deployed.Revision, off, nil)
 	reverted := send(200, "toggle", hidden.Revision, on, nil)
 	if reverted.Staged != nil || reverted.Active.ID != deployed.Active.ID {

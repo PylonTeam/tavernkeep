@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -23,7 +22,7 @@ const UploadLimit = 129 << 20 // 128 MiB plus multipart headers
 
 type change struct {
 	mode, action, revision, upload string
-	targets, files                 []string
+	files                          []string
 	edit                           packs.Edit
 	config                         string
 }
@@ -79,7 +78,7 @@ func (d *change) read(r *http.Request) error {
 			limit = 160 // Config filenames use the same limit as file uploads.
 		}
 		v, err := io.ReadAll(io.LimitReader(p, int64(limit+1)))
-		if err != nil || len(v) == 0 || len(v) > limit || params["filename"] != "" || (key != "targets" && fields[key]) {
+		if err != nil || len(v) == 0 || len(v) > limit || params["filename"] != "" || fields[key] {
 			return errors.New("Invalid deployment fields.")
 		}
 		fields[key] = true
@@ -90,8 +89,6 @@ func (d *change) read(r *http.Request) error {
 			d.action = string(v)
 		case "revision":
 			d.revision = string(v)
-		case "targets":
-			d.targets = append(d.targets, string(v))
 		case "mod":
 			mod = string(v)
 		case "enabled":
@@ -102,9 +99,8 @@ func (d *change) read(r *http.Request) error {
 			return errors.New("Unknown deployment field.")
 		}
 	}
-	targeted := d.action == "deploy" || d.action == "override" || d.action == "inherit"
-	if (d.action == "stage" || d.action == "init") != (len(d.files) > 0) || targeted != (len(d.targets) > 0) {
-		return errors.New("Choose files to stage or servers to deploy to.")
+	if (d.action == "stage" || d.action == "init") != (len(d.files) > 0) {
+		return errors.New("Choose files to stage.")
 	}
 	if d.action == "toggle" {
 		if !packs.ValidUpload(mod+".tmod") || (enabled != "true" && enabled != "false") {
@@ -178,7 +174,7 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 			fail(409, errors.New("Gamemode is already configured or inaccessible."))
 			return
 		}
-		index = releaseIndex{Assigned: map[string]string{}}
+		index = releaseIndex{}
 	} else if err != nil {
 		fail(503, err)
 		return
@@ -210,6 +206,16 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 		view.Config = &ModConfig{Name: d.config, Raw: raw}
 	}
 	json.NewEncoder(w).Encode(view)
+}
+
+func (h *Host) modeServers(mode string) []string {
+	ids := []string{}
+	for _, s := range h.config.Servers {
+		if gameMode(s.ID) == mode {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
 }
 
 func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor string) error {
@@ -261,12 +267,7 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		entry.Release = id
 		if d.action == "init" {
 			idx.Active = id
-			for _, s := range h.config.Servers {
-				if gameMode(s.ID) == d.mode {
-					idx.Assigned[s.ID] = id
-					entry.Targets = append(entry.Targets, s.ID)
-				}
-			}
+			entry.Targets = h.modeServers(d.mode)
 			if len(entry.Targets) == 0 {
 				return errors.New("No servers for this gamemode.")
 			}
@@ -286,42 +287,20 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 			return errors.New("There is no staged package.")
 		}
 		entry.Release, entry.Result, idx.Staged = idx.Staged, "discarded", ""
-	case "apply", "override", "inherit", "deploy":
-		if (d.action == "apply" || d.action == "override") && idx.Staged == "" {
+	case "apply":
+		if idx.Staged == "" {
 			return errors.New("Stage changes first.")
-		}
-		if d.action == "inherit" && idx.Staged != "" {
-			return errors.New("Apply or discard staged changes first.")
-		}
-		if d.action == "apply" {
-			for _, s := range h.config.Servers {
-				if gameMode(s.ID) == d.mode && idx.assigned(s.ID) == previous {
-					d.targets = append(d.targets, s.ID)
-				}
-			}
 		}
 		if err := packs.Verify(releaseDir(dir, selected), selected); err != nil {
 			return err
 		}
-		for _, id := range d.targets {
-			s := h.servers[id]
-			if s == nil || gameMode(id) != d.mode || slices.Contains(entry.Targets, id) {
-				return errors.New("Choose distinct servers of the selected gamemode.")
-			}
-			entry.Targets = append(entry.Targets, id)
-			idx.Assigned[id] = selected
-		}
-		// Older clients explicitly select servers and promote the draft.
-		// Only the new override action creates a separate test release.
-		if d.action == "apply" || d.action == "deploy" {
-			idx.Active = selected
-		}
-		idx.Staged = ""
+		entry.Targets = h.modeServers(d.mode)
+		idx.Active, idx.Staged = selected, ""
 		entry.Release, entry.Result = selected, "assigned"
 	default:
 		return errors.New("Unsupported deployment action.")
 	}
-	// Serialize assignments with the slot's own start/stop/generate gate.
+	// Serialize pack changes with each server's own start/stop/generate gate.
 	// The controller already serializes release writes. A game that is
 	// running keeps its own installed copy until its next launch.
 	for _, id := range entry.Targets {
@@ -329,7 +308,7 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.pending {
-			return errors.New("Wait for the selected servers to finish changing state.")
+			return errors.New("Wait for this gamemode's servers to finish changing state.")
 		}
 	}
 	idx.Revision = rand.Text()

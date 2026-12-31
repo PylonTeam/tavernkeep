@@ -1,18 +1,20 @@
 package gamehost
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
-func TestModeDefaultsAndOverrides(t *testing.T) {
+func TestServersUseTheirGamemodePack(t *testing.T) {
 	cfg, h, units, client := deploymentFixture(t)
 	var view Deployment
-	send := func(code int, action string, files map[string][]byte, targets ...string) {
+	send := func(code int, action string, files map[string][]byte, fields map[string]string) {
 		t.Helper()
-		content, body := form(t, action, view.Revision, files, nil, targets...)
+		content, body := form(t, action, view.Revision, files, fields)
 		next, got, err := client.Deploy(t.Context(), "adventure", "", content, body)
 		if got != code || (err == nil) != (code == 200) {
 			t.Fatalf("%s expected %d, got %d: %v", action, code, got, err)
@@ -22,25 +24,21 @@ func TestModeDefaultsAndOverrides(t *testing.T) {
 		}
 	}
 	dir := filepath.Join(cfg.PackRoot, "adventure")
-	check := func(active, one, two string) {
+	check := func(active string) {
 		t.Helper()
 		if view.Active.ID != active || view.Staged != nil || len(view.Servers) != 2 {
-			t.Fatalf("unexpected default or draft: %+v", view)
+			t.Fatalf("unexpected pack or draft: %+v", view)
 		}
-		for i, want := range []string{one, two} {
-			s := view.Servers[i]
-			id, _, err := assignedPack(cfg.PackRoot, s.ID)
-			if err != nil || id != want || s.Assigned.ID != want || s.Override != (want != active) {
-				t.Fatalf("incorrect assignment: %+v, %s %v", s, id, err)
+		// Includes a server that was added after the import.
+		for _, server := range []string{"adventure-1", "adventure-2", "adventure-3"} {
+			if id, _, err := assignedPack(cfg.PackRoot, server); err != nil || id != active {
+				t.Fatal("wrong pack", server, id, err)
 			}
-		}
-		if id, _, err := assignedPack(cfg.PackRoot, "adventure-3"); err != nil || id != active {
-			t.Fatal("new slot did not inherit", id, err)
 		}
 		if runtime.GOOS == "linux" {
 			for _, name := range []string{"Mods", "ModConfigs"} {
 				if got, err := filepath.EvalSymlinks(filepath.Join(dir, name)); err != nil || got != filepath.Join(releaseDir(dir, active), name) {
-					t.Fatal("bad default link", got, err)
+					t.Fatal("bad pack link", got, err)
 				}
 			}
 		}
@@ -48,53 +46,60 @@ func TestModeDefaultsAndOverrides(t *testing.T) {
 	send(200, "init", map[string][]byte{
 		"PvPAdventure.tmod": fixtureMod("PvPAdventure"), "AtlasGen.tmod": fixtureMod("AtlasGen"),
 		"AtlasGen_WorldConfig.json": []byte(`{"General":{"WorldWidth":4586,"WorldHeight":1286}}`),
-	})
+	}, nil)
 	base := view.Active.ID
-	check(base, base, base)
+	check(base)
 	// A stopped slot can be provisioned before a world is selected.
 	if err := PreparePack(cfg, "adventure-1"); err != nil {
 		t.Fatal(err)
 	}
 	if installedID(filepath.Dir(cfg.Servers[0].WorldDir)) != base {
-		t.Fatal("offline preparation did not install the assigned pack")
+		t.Fatal("offline preparation did not install the pack")
 	}
-	send(409, "apply", nil)
-	send(400, "apply", nil, "adventure-1")
-	send(409, "override", nil, "adventure-2")
-	send(400, "inherit", nil)
-	testMod := map[string][]byte{"Tool.tmod": fixtureMod("Tool")}
-	send(200, "stage", testMod)
-	testID := view.Staged.ID
-	send(409, "inherit", nil, "adventure-2")
-	send(409, "override", nil, "duels-1")
-	send(200, "override", nil, "adventure-2")
-	check(base, base, testID)
-	send(200, "stage", map[string][]byte{"Another.tmod": fixtureMod("Another")})
-	newID := view.Staged.ID
-	h.servers["adventure-1"].pending = true
-	send(409, "apply", nil)
-	h.servers["adventure-1"].pending = false
-	send(200, "apply", nil)
-	check(newID, newID, testID)
-	if len(view.History[0].Targets) != 1 || view.History[0].Targets[0] != "adventure-1" {
+	send(409, "apply", nil, nil)
+	send(200, "stage", map[string][]byte{"Tool.tmod": fixtureMod("Tool")}, nil)
+	next := view.Staged.ID
+	send(400, "apply", nil, map[string]string{"targets": "adventure-2"})
+	for _, removed := range []string{"override", "inherit", "deploy"} {
+		send(409, removed, nil, nil)
+	}
+	h.servers["adventure-2"].pending = true
+	send(409, "apply", nil, nil)
+	h.servers["adventure-2"].pending = false
+	send(200, "apply", nil, nil)
+	check(next)
+	if !slices.Equal(view.History[0].Targets, []string{"adventure-1", "adventure-2"}) {
 		t.Fatal("wrong targets in history", view.History[0])
 	}
-	send(200, "inherit", nil, "adventure-2")
-	check(newID, newID, newID)
-	send(200, "stage", testMod)
-	send(200, "override", nil, "adventure-1")
-	send(200, "stage", testMod)
-	send(200, "apply", nil)
-	check(view.Active.ID, view.Active.ID, view.Active.ID)
 	if units.operations() != "" {
 		t.Fatal("pack changes controlled games", units.operations())
 	}
+
+	// Indexes written by older hosts can still list a pack for each server.
+	path := filepath.Join(dir, "index.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := map[string]any{}
+	if err := json.Unmarshal(data, &index); err != nil {
+		t.Fatal(err)
+	}
+	index["assigned"] = map[string]string{"adventure-2": base}
+	if data, err = json.Marshal(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(next)
+
 	if runtime.GOOS == "linux" {
 		// On controller restart, restore a stale or interrupted projection.
 		if err := os.Remove(filepath.Join(dir, ".current")); err != nil {
 			t.Fatal(err)
 		}
 		h.LinkDefaults()
-		check(view.Active.ID, view.Active.ID, view.Active.ID)
+		check(next)
 	}
 }
