@@ -2,22 +2,25 @@
   "packRoot": "/pylon/gamemodes",
   "generator": {
     "executable": "/usr/bin/dotnet",
-    "dir": "/srv/pylon/generator",
-    "args": ["/srv/pylon/generator/tModLoader.dll"]
+    "dir": "/pylon/generator",
+    "args": ["/pylon/generator/tModLoader.dll"]
   },
   "servers": [
     {
       "id": "adventure-1",
       "port": 7777,
-      "worldDir": "/srv/pylon/adventure-1/save/Worlds",
+      "worldDir": "/pylon/servers/adventure-1/save/Worlds",
       "autoStart": false,
       "allowGeneration": true,
       "launch": {
-        "executable": "/usr/bin/dotnet",
-        "dir": "/srv/pylon/adventure-1/tml",
+        "executable": "/usr/bin/env",
+        "dir": "/pylon/servers/adventure-1/server",
         "args": [
-          "/srv/pylon/adventure-1/tml/tModLoader.dll",
-          "-tmlsavedirectory", "/srv/pylon/adventure-1/save",
+          "HOME=/pylon/servers/adventure-1/home",
+          "LD_LIBRARY_PATH=/pylon/servers/adventure-1/server/Libraries/Native/Linux",
+          "/pylon/servers/adventure-1/server/dotnet/dotnet", "tModLoader.dll",
+          "-tmlsavedirectory", "/pylon/servers/adventure-1/save",
+          "-steamworkshopfolder", "/pylon/servers/adventure-1/save/steamapps/workshop",
           "-nosteam", "-noupnp",
           "-official", "/etc/pylon/keys/adventure-1",
           "-live"

@@ -7,6 +7,9 @@ game. For example, `pylon-game@adventure-1.service` starts the same binary with
 `-game adventure-1`. Its only game child has a console pipe for saving on exit.
 Upgrading Tavernkeep or restarting the controller leaves running game units alone.
 
+The [example](pylon-host.example.json) puts each game under `/pylon/servers/<id>/`.
+Games can [share a read-only build](shared-runtime.md) from
+`/pylon/tModLoader/<version>/`. The generator keeps its own installation.
 For shared mods, file uploads, selective releases and AtlasGen see the
 [deployment guide](deployments.md). Hosts without `packRoot` keep their
 existing files and vanilla generator.
@@ -30,7 +33,7 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
    |---|---|
    | Tavernkeep | `pylon-control` for the Unix socket |
    | `pylon-host` | `pylon-control` primary group, `pylon-worlds` supplementary group, private generator installation |
-   | `pylon` | `pylon-worlds` group, per-game runtime, mods, saves and official credentials |
+   | `pylon` | `pylon-worlds` group, read access to tModLoader, individual game logs, mods, saves and official credentials |
 
 3. Adapt [the example](pylon-host.example.json) to `/etc/pylon/host.json`
    (owner `root:pylon-worlds`, mode `0640`). Give each game the exact ID and
@@ -40,7 +43,9 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
    traversal on parent paths and group access to existing saves. Keep keys
    readable only by the game account. Config contains file paths, never keys.
 4. Use absolute paths and a matching tModLoader installation with writable
-   logs per game. Preserve the instance's mod set and launch arguments. Each
+   logs and a private Steam home per game. The example uses the bundled Linux
+   dotnet runtime under each unit's `server/` path. Preserve the instance's
+   mod set and launch arguments. Each
    argument is literal. The runner adds `-server`, `-port` and `-world`.
    Omit these flags, `-worldname`, `-autocreate` and conflicting config
    entries. Use a foreground process without any other restart wrapper.
