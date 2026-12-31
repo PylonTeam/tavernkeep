@@ -77,22 +77,12 @@ func saveMapReplay(ctx context.Context, id int64, m *completedMap) error {
 	return err
 }
 
-func mapReplayHandler(c *gin.Context) {
-	id, err := strconv.ParseInt(c.Query("id"), 10, 64)
-	if err != nil || id <= 0 {
-		c.AbortWithStatus(http.StatusBadRequest)
+// The route sets private cache headers for every response.
+func adminMapReplayHandler(c *gin.Context) {
+	id, ok := matchLogID(c)
+	if !ok {
 		return
 	}
-	serveMapReplay(c, id, "public, max-age=86400")
-}
-
-func adminMapReplayHandler(c *gin.Context) {
-	if id, ok := matchLogID(c); ok {
-		serveMapReplay(c, id, "private, no-store")
-	}
-}
-
-func serveMapReplay(c *gin.Context, id int64, cacheControl string) {
 	part, err := strconv.Atoi(c.DefaultQuery("part", "0"))
 	if err != nil || part < 0 {
 		c.AbortWithStatus(http.StatusBadRequest)
@@ -102,7 +92,6 @@ func serveMapReplay(c *gin.Context, id int64, cacheControl string) {
 	var ready int
 	err = db.QueryRowContext(ctx, "SELECT 1 FROM match_map_replay WHERE match_id=? AND part_count>? AND available_at<=unixepoch()", id, part).Scan(&ready)
 	if errors.Is(err, sql.ErrNoRows) {
-		c.Header("Cache-Control", "no-store")
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
@@ -118,10 +107,8 @@ func serveMapReplay(c *gin.Context, id int64, cacheControl string) {
 		return
 	}
 	defer object.Body.Close()
-	c.Header("Cache-Control", cacheControl)
 	c.Header("Content-Encoding", "gzip")
 	c.Header("Content-Type", "application/json")
-	c.Header("X-Content-Type-Options", "nosniff")
 	c.Status(http.StatusOK)
 	io.Copy(c.Writer, io.LimitReader(object.Body, maxMapReplayBytes))
 }

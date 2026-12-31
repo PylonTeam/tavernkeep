@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"unicode"
@@ -203,48 +202,11 @@ func readMatchDiagnosticsRoster(ctx context.Context, conn matchDiagnosticsQuerie
 	}, nil
 }
 
-func parseMatchDiagnosticsID(value string) (int64, bool) {
-	id, err := strconv.ParseInt(value, 10, 64)
-	return id, err == nil && id > 0 && strings.Trim(value, "0123456789") == ""
-}
-
-func serveMatchDiagnosticsQuery(c *gin.Context) bool {
-	// URL.Query drops malformed values and GetQuery treats an empty value as absent.
-	rawQuery := c.Request.URL.RawQuery
-	for parameter := range strings.SplitSeq(rawQuery, "&") {
-		name, _, _ := strings.Cut(parameter, "=")
-		name, _ = url.QueryUnescape(name)
-		if name != "diagnosticsFor" {
-			continue
-		}
-
-		params, err := url.ParseQuery(rawQuery)
-		ids := params["diagnosticsFor"]
-		if err != nil || len(ids) != 1 || params.Has("id") || params.Has("gameMode") {
-			abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
-			return true
-		}
-
-		id, valid := parseMatchDiagnosticsID(ids[0])
-		if !valid {
-			abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
-			return true
-		}
-		getMatchDiagnostics(c, id)
-		return true
-	}
-	return false
-}
-
 func adminMatchDiagnosticsHandler(c *gin.Context) {
-	if id, ok := matchLogID(c); ok {
-		getMatchDiagnostics(c, id)
+	matchID, ok := matchLogID(c)
+	if !ok {
+		return
 	}
-}
-
-func getMatchDiagnostics(c *gin.Context, matchID int64) {
-	// Recheck immediately after an import, even if a visitor previously received a 404.
-	c.Header("Cache-Control", "no-store")
 	ctx := c.Request.Context()
 	value, err := readMatchDiagnosticsMetric(ctx, db, matchID)
 	if errors.Is(err, sql.ErrNoRows) || (err == nil && !value.Valid) {

@@ -73,6 +73,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	router := gin.New()
 	router.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
 	router.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
+	router.GET("/admin/match-diagnostics/:id", adminMatchDiagnosticsHandler)
 	request := func(method, url, contentType string, body io.Reader, authorized bool) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, url, body)
@@ -118,6 +119,9 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	read := func(query string) *httptest.ResponseRecorder {
 		return request(http.MethodGet, "/match/v1"+query, "", nil, false)
 	}
+	readDiagnostics := func(id int64) *httptest.ResponseRecorder {
+		return request(http.MethodGet, fmt.Sprintf("/admin/match-diagnostics/%d", id), "", nil, false)
+	}
 
 	if rec := post("v1", diagnosticsFixtureSummary, false); rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthorized submission status = %d", rec.Code)
@@ -146,14 +150,14 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 			t.Fatalf("unexpected replay URL: %s", *reply.ReplayURL)
 		}
 		postedIDs = append(postedIDs, reply.ID)
-		get := read(fmt.Sprintf("?diagnosticsFor=%d", reply.ID))
-		if get.Code != http.StatusOK || get.Header().Get("Access-Control-Allow-Origin") != "https://emyhrberg.github.io" {
+		get := readDiagnostics(reply.ID)
+		if get.Code != http.StatusOK {
 			t.Fatalf("diagnostics GET status = %d, headers = %v", get.Code, get.Header())
 		}
 		assertDiagnosticsFixtureSummary(t, get.Body.String())
 		assertDiagnosticsFixtureTimeline(t, get.Body.Bytes())
 		if stored := diagnosticsMetricFromDB(t, conn, reply.ID); stored != get.Body.String() {
-			t.Fatal("the public response differs from the canonical diagnostics stored with the match")
+			t.Fatal("the response differs from the canonical diagnostics stored with the match")
 		}
 	}
 	if replayUploads.Load() != 1 {
@@ -168,7 +172,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 				t.Fatalf("%s invalid optional diagnostics disrupted the ordinary POST: %d %s", version, rec.Code, rec.Body.String())
 			}
 			if strings.Contains(rec.Body.String(), "private-") || len(diagnosticsMetricFromDB(t, conn, posted.ID)) != 0 ||
-				read(fmt.Sprintf("?diagnosticsFor=%d", posted.ID)).Code != http.StatusNotFound {
+				readDiagnostics(posted.ID).Code != http.StatusNotFound {
 				t.Fatal("absent or invalid diagnostics exposed a legacy metrics value")
 			}
 		}
@@ -176,7 +180,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 
 	arenasTestExec(t, conn, "UPDATE match_metric SET value = ? WHERE match_id = ? AND key = ?",
 		timelineSummary, postedIDs[0], matchDiagnosticsMetric)
-	unfiltered := read(fmt.Sprintf("?diagnosticsFor=%d", postedIDs[0]))
+	unfiltered := readDiagnostics(postedIDs[0])
 	if unfiltered.Code != http.StatusOK {
 		t.Fatalf("stored timeline lookup got %d", unfiltered.Code)
 	}
@@ -184,7 +188,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 
 	arenasTestExec(t, conn, "UPDATE match_metric SET value = ? WHERE match_id = ? AND key = ?",
 		diagnosticsFixtureSummary, postedIDs[0], matchDiagnosticsMetric)
-	legacy := read(fmt.Sprintf("?diagnosticsFor=%d", postedIDs[0]))
+	legacy := readDiagnostics(postedIDs[0])
 	if legacy.Code != http.StatusOK {
 		t.Fatalf("legacy lookup got %d", legacy.Code)
 	}
@@ -193,17 +197,11 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 		t.Fatal("legacy diagnostics returned an empty timeline")
 	}
 
-	for _, query := range []string{
-		"?diagnosticsFor", "?diagnosticsFor=", "?diagnosticsFor=%ZZ", "?diagnosticsFor=0", "?diagnosticsFor=-1",
-		"?diagnosticsFor=9223372036854775808", "?diagnosticsFor=1&diagnostics%46or=1",
-		"?diagnosticsFor=1&id=", "?diagnosticsFor=1&gameMode=pvpa",
-	} {
-		if rec := read(query); rec.Code != http.StatusBadRequest {
-			t.Errorf("%s status = %d, want 400", query, rec.Code)
+	public := fmt.Sprintf("?diagnosticsFor=%d", postedIDs[1])
+	for _, query := range []string{public, public + "&id=" + diagnosticsFixturePlayer, "?diagnostics%46or=1", "?diagnosticsFor"} {
+		if rec := read(query); rec.Code != http.StatusGone || rec.Body.Len() != 0 {
+			t.Errorf("public %s: %d with %d bytes, want an empty 410", query, rec.Code, rec.Body.Len())
 		}
-	}
-	if rec := read("?diagnosticsFor=99999"); rec.Code != http.StatusNotFound || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Errorf("missing match status = %d, headers = %v", rec.Code, rec.Header())
 	}
 	for _, query := range []string{"", "?id=" + diagnosticsFixturePlayer, "?gameMode=pvpa"} {
 		rec := read(query)

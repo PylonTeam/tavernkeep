@@ -192,7 +192,7 @@ job stages one validated .tmod and never assigns a server. Reload deployments
 on completion or if the job disappears. Jobs are held in memory until the
 next request for the mode or an API restart.
 
-### Browser map replays
+### Browser map replays (admins only)
 
 An official server running updated Pylon and PylonMatch with `-live` sends
 the same `mapReplayToken` (32 lowercase hex digits) in `POST /match/v1`
@@ -208,10 +208,11 @@ A restart mid-match cannot publish just the surviving tail as a full replay.
 Tavernkeep stores every part privately under `map-replays/v1/` in the
 existing replay bucket. Keep the prefix private. After all parts are stored
 and the 90-second spectator delay has passed, history includes
-`hasMapReplay: true`. `GET /map-replay/v1?id=<match ID>` returns the first
-part as gzip-encoded JSON. Add `&part=<zero-based index>` for another part.
-Website admins can read the same parts from
-`GET /admin/map-replays/<match ID>?part=<index>` with credentials.
+`hasMapReplay: true`. Only website admins can watch the recording.
+`GET /admin/map-replays/:id` with credentials returns the first part as
+gzip-encoded JSON. Add `?part=<zero-based index>` for another part.
+A guest or Player receives 403. Responses are never cached. The former
+public `/map-replay/v1` route is gone.
 Malformed parameters return 400. Missing, unreleased and out-of-range
 parts return 404. Storage errors return 503.
 
@@ -289,7 +290,8 @@ shared links are denied and that Tavernkeep can still read the objects.
 `GET /admin/match-diagnostics/:id` with website credentials returns one
 match's server performance, player ping, hardware and optional timeline.
 A malformed ID returns 400. A match without diagnostics returns 404.
-A guest or Player receives 403. Responses are never cached.
+A guest or Player receives 403. Responses are never cached. The former
+public query `GET /match/v1?diagnosticsFor=` returns 410.
 
 ## Community servers
 

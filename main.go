@@ -300,7 +300,6 @@ func main() {
 	r.POST("/profile/character/:v", requireVersionHandler, requireContentTypeJson, steamAuthTicketHandler, putCharacterHandler)
 
 	r.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
-	r.GET("/map-replay/v1", corsPublic, mapReplayHandler)
 	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
 
 	r.GET("/accolades/:v", requireVersionHandler, getAccoladesHandler)

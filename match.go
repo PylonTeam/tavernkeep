@@ -193,7 +193,11 @@ func getMatchHandler(c *gin.Context) {
 		return
 	}
 
-	if serveMatchDiagnosticsQuery(c) {
+	// Diagnostics moved to an admin route. Do not answer an outdated page
+	// with the entire match history.
+	if c.Request.URL.Query().Has("diagnosticsFor") {
+		c.Header("Cache-Control", "no-store")
+		c.AbortWithStatus(http.StatusGone)
 		return
 	}
 

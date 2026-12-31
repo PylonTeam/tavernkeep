@@ -299,7 +299,7 @@ func TestOfficialMapReplayThroughHistory(t *testing.T) {
 	router.PUT("/live/v1", officialAuthHandler, live.putState)
 	router.PUT("/live/v1/world", officialAuthHandler, live.putWorld)
 	router.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
-	router.GET("/map-replay/v1", corsPublic, mapReplayHandler)
+	router.GET("/admin/map-replays/:id", adminMapReplayHandler)
 	router.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
 	request := func(method, path string, body []byte, want int) []byte {
 		t.Helper()
@@ -313,7 +313,7 @@ func TestOfficialMapReplayThroughHistory(t *testing.T) {
 		if out.Code != want {
 			t.Fatalf("%s %s: %d, want %d", method, path, out.Code, want)
 		}
-		if method == "GET" && strings.HasPrefix(path, "/map-replay") && want == 200 && out.Header().Get("Content-Encoding") != "gzip" {
+		if method == "GET" && strings.HasPrefix(path, "/admin/map-replays") && want == 200 && out.Header().Get("Content-Encoding") != "gzip" {
 			t.Fatal("missing content encoding")
 		}
 		return out.Body.Bytes()
@@ -372,18 +372,18 @@ func TestOfficialMapReplayThroughHistory(t *testing.T) {
 		}
 	}
 	checkList(false)
-	request("GET", "/map-replay/v1?id=-1", nil, 400)
-	request("GET", "/map-replay/v1?id=1", nil, 404)
-	request("GET", "/map-replay/v1?id=1&part=1", nil, 404)
+	request("GET", "/admin/map-replays/-1", nil, 400)
+	request("GET", "/admin/map-replays/1", nil, 404)
+	request("GET", "/admin/map-replays/1?part=1", nil, 404)
 	if reads.Load() != 0 {
 		t.Fatal("unreleased part fetched")
 	}
 	arenasTestExec(t, conn, "UPDATE match_map_replay SET available_at=0")
 	checkList(true)
-	request("GET", "/map-replay/v1?id=1&part=-1", nil, 400)
-	request("GET", "/map-replay/v1?id=1&part=2", nil, 404)
-	first := decodeReplay(t, request("GET", "/map-replay/v1?id=1", nil, 200))
-	final := decodeReplay(t, request("GET", "/map-replay/v1?id=1&part=1", nil, 200))
+	request("GET", "/admin/map-replays/1?part=-1", nil, 400)
+	request("GET", "/admin/map-replays/1?part=2", nil, 404)
+	first := decodeReplay(t, request("GET", "/admin/map-replays/1", nil, 200))
+	final := decodeReplay(t, request("GET", "/admin/map-replays/1?part=1", nil, 200))
 	if len(first.Starts) != 2 || first.Starts[1] != 1700 || first.Duration != 2000 || first.Frames[0].At != 0 || final.Frames[0].At != 1700 || final.Frames[1].At != 2000 || reads.Load() != 2 {
 		t.Fatal("incomplete replay")
 	}
