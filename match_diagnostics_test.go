@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
@@ -51,6 +52,14 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 			return
 		}
 		replayUploads.Add(1)
+		// Other requests share the one connection, so it must be free during an upload.
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		var saved bool
+		id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/fixture-replays/replay/TPVPA-"), ".reese")
+		if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM match WHERE id = ?)", id).Scan(&saved); err != nil || !saved {
+			t.Errorf("match %s during its replay upload: saved = %t, %v", id, saved, err)
+		}
 		if rejectReplay.Load() {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
@@ -211,18 +220,21 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	}
 
 	rejectReplay.Store(true)
-	if failed := post("v2", diagnosticsFixtureSummary, true); failed.Code != http.StatusInternalServerError {
-		t.Fatalf("failed replay submission status = %d", failed.Code)
+	if failed := post("v2", diagnosticsFixtureSummary, true); failed.Code != http.StatusCreated || strings.Contains(failed.Body.String(), "replayUrl") {
+		t.Fatalf("match with a failed replay upload: %d %s", failed.Code, failed.Body.String())
 	}
-	var savedMatches, savedDiagnostics int
+	var savedMatches, savedDiagnostics, replays int
+	if err := conn.QueryRow("SELECT COUNT(replay_url) FROM match").Scan(&replays); err != nil {
+		t.Fatal(err)
+	}
 	if err := conn.QueryRow("SELECT COUNT(*) FROM match").Scan(&savedMatches); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.QueryRow("SELECT COUNT(*) FROM match_metric WHERE key = ?", matchDiagnosticsMetric).Scan(&savedDiagnostics); err != nil {
 		t.Fatal(err)
 	}
-	if savedMatches != 8 || savedDiagnostics != 2 {
-		t.Fatalf("failed replay leaked a match or diagnostics row (matches=%d, diagnostics=%d)", savedMatches, savedDiagnostics)
+	if savedMatches != 9 || savedDiagnostics != 3 || replays != 4 {
+		t.Fatalf("a failed replay upload must only cost the replay (matches=%d, diagnostics=%d, replays=%d)", savedMatches, savedDiagnostics, replays)
 	}
 }
 
