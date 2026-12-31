@@ -109,9 +109,11 @@ milestone such as `mods` or `world`. Progress updates keep the same revision.
 
 The optional admin-only `health` object reports the systemd unit's
 `cpuPercent` (100 per core), `memoryBytes`, `uptimeSeconds` and `restarts`
-(automatic restarts). Missing metrics are omitted. CPU needs two readings
-one to thirty seconds apart for the same invocation. The host samples only
-when queried. No metrics enter server rows or map feeds.
+(automatic restarts). Alongside unit memory usage, `memoryTotalBytes` gives
+the Linux host's usable physical RAM shared by all services. Missing metrics
+are omitted. CPU needs two readings one to thirty seconds apart for the
+same invocation. The host samples only when queried. No metrics enter
+server rows or map feeds.
 
 The controller rejects stale revisions with 409. An unconfigured or
 unreachable socket returns 503. Recheck state before retrying a write.

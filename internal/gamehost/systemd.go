@@ -99,13 +99,14 @@ func parseUnit(text string) (unitStatus, error) {
 	return u, nil
 }
 
-// Counters belong to the game unit's cgroup, including the console wrapper.
+// Usage belongs to the game unit's cgroup, including the console wrapper.
 // Absent metrics stay absent. CPU is measured between reads, one core = 100%.
 type Health struct {
-	CPUPercent    *float64 `json:"cpuPercent,omitempty"`
-	MemoryBytes   *uint64  `json:"memoryBytes,omitempty"`
-	UptimeSeconds *uint64  `json:"uptimeSeconds,omitempty"`
-	Restarts      *uint64  `json:"restarts,omitempty"`
+	CPUPercent       *float64 `json:"cpuPercent,omitempty"`
+	MemoryBytes      *uint64  `json:"memoryBytes,omitempty"`
+	MemoryTotalBytes uint64   `json:"memoryTotalBytes,omitempty"`
+	UptimeSeconds    *uint64  `json:"uptimeSeconds,omitempty"`
+	Restarts         *uint64  `json:"restarts,omitempty"`
 }
 
 type cpuSample struct {
@@ -122,6 +123,9 @@ func (s *instance) health(u unitStatus, now time.Time, micros uint64) *Health {
 		return h
 	}
 	h.MemoryBytes = u.memory
+	if u.memory != nil {
+		h.MemoryTotalBytes = hostMemoryBytes()
+	}
 	if u.entered > 0 && micros >= u.entered {
 		seconds := (micros - u.entered) / 1_000_000
 		h.UptimeSeconds = &seconds

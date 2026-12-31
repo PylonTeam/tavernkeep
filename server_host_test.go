@@ -26,7 +26,8 @@ func (h *testHost) Send(_ context.Context, req gamehost.Request) (gamehost.Statu
 		return *h.snapshot, h.err
 	}
 	cpu, memory := 121.5, uint64(4294967296)
-	return gamehost.Status{Revision: "r", State: "stopped", CanGenerate: true, Health: &gamehost.Health{CPUPercent: &cpu, MemoryBytes: &memory}, Worlds: []gamehost.World{}}, h.err
+	health := &gamehost.Health{CPUPercent: &cpu, MemoryBytes: &memory, MemoryTotalBytes: 64 << 30}
+	return gamehost.Status{Revision: "r", State: "stopped", CanGenerate: true, Health: health, Worlds: []gamehost.World{}}, h.err
 }
 
 func hostForm(server, action, payload string) *http.Request {
@@ -72,7 +73,7 @@ func TestAdminHost(t *testing.T) {
 	if !strings.Contains(body, `"nextName":"Adventure_1"`) || h.calls[0].Port != 7777 {
 		t.Fatal(body, h.calls)
 	}
-	if !strings.Contains(body, `"health":{"cpuPercent":121.5,"memoryBytes":4294967296}`) {
+	if !strings.Contains(body, `"health":{"cpuPercent":121.5,"memoryBytes":4294967296,"memoryTotalBytes":68719476736}`) {
 		t.Fatal(body)
 	}
 	// A match is recorded while the form is open. The browser's proposed name is stale.

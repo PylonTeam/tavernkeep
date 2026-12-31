@@ -26,3 +26,12 @@ func monotonicMicros() uint64 {
 	}
 	return uint64(t.Nano() / 1000)
 }
+
+// Linux reports usable physical RAM in units of info.Unit bytes.
+func hostMemoryBytes() uint64 {
+	var info unix.Sysinfo_t
+	if unix.Sysinfo(&info) != nil {
+		return 0
+	}
+	return uint64(info.Totalram) * uint64(info.Unit)
+}

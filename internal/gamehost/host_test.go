@@ -451,7 +451,7 @@ func TestUnitHealth(t *testing.T) {
 	}
 	u, err = parseUnit("LoadState=loaded\nActiveState=active\nCPUUsageNSec=[not set]\nMemoryCurrent=18446744073709551615\n")
 	h = s.health(u, now, 0)
-	if err != nil || h.CPUPercent != nil || h.MemoryBytes != nil || h.UptimeSeconds != nil || h.Restarts != nil {
+	if err != nil || h.CPUPercent != nil || h.MemoryBytes != nil || h.MemoryTotalBytes != 0 || h.UptimeSeconds != nil || h.Restarts != nil {
 		t.Fatal("invalid counters", h, err)
 	}
 	for _, bad := range []string{"", "LoadState=not-found\nActiveState=inactive", "LoadState=loaded\nActiveState=unknown"} {
