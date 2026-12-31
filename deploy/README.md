@@ -11,8 +11,8 @@ The [example](pylon-host.example.json) puts each game under `/pylon/servers/<id>
 Games can [share a read-only build](shared-runtime.md) from
 `/pylon/tModLoader/<version>/`. The generator keeps its own installation.
 For shared mods, file uploads, selective releases and AtlasGen see the
-[deployment guide](deployments.md). Hosts without `packRoot` keep their
-existing files and vanilla generator.
+[deployment guide](deployments.md). Hosts without `packRoot` can still start
+existing worlds. Creating an Adventure world requires an assigned package.
 
 ## Setup
 
@@ -55,7 +55,8 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
 5. Use a separate complete tModLoader 1.4.4.9 installation under `generator`
    with the DLL argument only. Enable `allowGeneration` for the relevant
    instances. The generator uses a fresh temporary save, empty workshop and
-   English menu. Managed Adventure uses the assigned mods and AtlasGen.
+   English menu. Adventure loads only AtlasGen and its world config during
+   generation. Starting the game installs the full assigned package.
    Other modes keep vanilla generation.
 6. Install both service files under `/etc/systemd/system/` and
    [the Polkit rule](49-pylon-host.rules) in `/etc/polkit-1/rules.d/`.

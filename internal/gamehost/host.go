@@ -233,7 +233,8 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	var atlas *Dimensions
 	var packProblem error
 	var floor int
-	if gameMode(s.config.ID) == "adventure" {
+	adventure := gameMode(s.config.ID) == "adventure"
+	if adventure {
 		floor = max(h.adventureFloor, worldFloor(list))
 	}
 	// A new assignment invalidates open confirmations, including world size.
@@ -247,12 +248,15 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 			s.packID, s.packDir, s.revision = id, dir, rand.Text()
 		}
 	}
-	if s.packDir != "" && gameMode(s.config.ID) == "adventure" {
-		w, height, err := worldgen.AtlasSize(s.packDir)
+	if adventure && s.packDir == "" && s.config.AllowGeneration && packProblem == nil {
+		packProblem = errors.New("Assign an Adventure package with AtlasGen before generating a world.")
+	}
+	if adventure && s.packDir != "" {
+		w, height, err := worldgen.AtlasGenerationSize(s.packDir)
 		if err == nil {
 			atlas = &Dimensions{w, height}
 		} else {
-			packProblem = errors.New("Cannot read the assigned AtlasGen size. Check the Adventure package.")
+			packProblem = err
 		}
 	}
 	if packProblem != nil && r.Action == "host.generate" {
@@ -335,7 +339,7 @@ func (s *instance) apply(r Request, list []World) error {
 		release()
 		return errors.New("Invalid world settings. Check the name, seed and options.")
 	}
-	if (s.packDir != "" && gameMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
+	if (gameMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
 		release()
 		return errors.New("The world size no longer matches the assigned package. Refresh and try again.")
 	}

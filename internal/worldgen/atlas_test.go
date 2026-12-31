@@ -59,6 +59,50 @@ func TestAtlasSize(t *testing.T) {
 	}
 }
 
+func TestAtlasGenerationSettings(t *testing.T) {
+	pack := testPackDir(t)
+	cfg := filepath.Join(pack, "ModConfigs", "AtlasGen_WorldConfig.json")
+	if _, _, err := AtlasGenerationSize(pack); err == nil || strings.Contains(err.Error(), pack) {
+		t.Fatalf("missing config returned %v", err)
+	}
+	for _, settings := range []string{
+		`{}`,
+		`{"Snow":{"MinimumSnowHeightExtension":200}}`,
+		`{"Snow":{"MaximumSnowHeightExtension":160}}`,
+		`{"Snow":{"MinimumSnowHeightExtension":0,"MaximumSnowHeightExtension":0}}`,
+		`{"General":{"RemoveDungeon":true}}`,
+		`{"General":{"UniqueDungeonChestItems":true}}`,
+	} {
+		put(t, cfg, "\xef\xbb\xbf"+settings)
+		if w, h, err := AtlasGenerationSize(pack); err != nil || w != 6400 || h != 1800 {
+			t.Errorf("%s: got %d × %d, %v", settings, w, h, err)
+		}
+	}
+	put(t, filepath.Join(pack, "Mods", "AtlasGen.tmod"), "atlas")
+	put(t, filepath.Join(pack, "Mods", "enabled.json"), `["AtlasGen"]`)
+	path := filepath.Join(t.TempDir(), "existing.wld")
+	put(t, path, string(sampleWorld()))
+	o := sample
+	o.Size = "atlas"
+	for _, tc := range []struct{ settings, problem string }{
+		{`{"Snow":{"MinimumSnowHeightExtension":250,"MaximumSnowHeightExtension":50}}`, "minimum snow"},
+		{`{"Snow":{"MinimumSnowHeightExtension":201}}`, "minimum snow"},
+		{`{"Snow":{"MaximumSnowHeightExtension":159}}`, "minimum snow"},
+		{`{"Snow":{"MaximumSnowHeightExtension":301}}`, "between 0 and 300"},
+		{`{"Snow":null}`, "Invalid AtlasGen"},
+		{`{"General":{"RemoveDungeon":true,"UniqueDungeonChestItems":true}}`, "unique dungeon"},
+	} {
+		put(t, cfg, tc.settings)
+		err := GeneratePack(t.Context(), t.TempDir(), o, Host{Executable: "unused", Dir: pack}, pack, nil)
+		if err == nil || !strings.Contains(err.Error(), tc.problem) {
+			t.Errorf("%s: got %v, want %q before launch", tc.settings, err, tc.problem)
+		}
+		if _, err := ForSelectedWorld(path, []byte(tc.settings)); err != nil {
+			t.Errorf("generation settings blocked an existing save: %v", err)
+		}
+	}
+}
+
 func TestSelectedWorldOverridesOnlyLocalDimensions(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "existing.wld")
 	put(t, p, string(sampleWorld()))
@@ -84,19 +128,55 @@ func TestAdventureCopyAndVerification(t *testing.T) {
 	pack, temp := testPackDir(t), testPackDir(t)
 	enabled := filepath.Join(pack, "Mods", "enabled.json")
 	cfg := filepath.Join(pack, "ModConfigs", "AtlasGen_WorldConfig.json")
-	put(t, cfg, `{"General":{"WorldWidth":4586,"WorldHeight":1286}}`)
+	const settings = `{"General":{"WorldWidth":4586,"WorldHeight":1286},"AdventureTemple":{"ExtraChestsPerRoom":3}}`
+	put(t, cfg, settings)
 	put(t, filepath.Join(pack, "Mods", "AtlasGen.tmod"), "atlas")
 	put(t, enabled, "[]")
 	if preparePack(pack, testPackDir(t)) == nil {
 		t.Fatal("disabled AtlasGen accepted")
 	}
-	put(t, enabled, `["PvPAdventure","AtlasGen"]`)
+	const full = `["PvPAdventure","AtlasGen"]`
+	put(t, enabled, full)
 	if preparePack(pack, testPackDir(t)) == nil {
 		t.Fatal("missing enabled mod accepted")
 	}
 	put(t, filepath.Join(pack, "Mods", "PvPAdventure.tmod"), "adventure")
+	put(t, filepath.Join(pack, "Mods", "Disabled.tmod"), "disabled")
+	put(t, filepath.Join(pack, "ModConfigs", "PvPAdventure_ServerConfig.json"), "{}")
 	if err := preparePack(pack, temp); err != nil {
 		t.Fatal(err)
+	}
+	for dir, want := range map[string][]string{
+		"Mods":       {"AtlasGen.tmod", "enabled.json"},
+		"ModConfigs": {"AtlasGen_WorldConfig.json"},
+	} {
+		files, err := os.ReadDir(filepath.Join(temp, dir))
+		if err != nil || len(files) != len(want) {
+			t.Fatalf("unexpected %s contents: %v, %v", dir, files, err)
+		}
+		for i, file := range files {
+			if file.Name() != want[i] {
+				t.Fatalf("unexpected generator file %s", file.Name())
+			}
+		}
+	}
+	if data, err := os.ReadFile(enabled); err != nil || string(data) != full {
+		t.Fatal("hosting mod list was changed")
+	}
+	if data, err := os.ReadFile(filepath.Join(temp, "Mods", "AtlasGen.tmod")); err != nil || string(data) != "atlas" {
+		t.Fatal("assigned AtlasGen binary was not copied")
+	}
+	if data, err := os.ReadFile(filepath.Join(temp, "ModConfigs", "AtlasGen_WorldConfig.json")); err != nil || string(data) != settings {
+		t.Fatal("assigned AtlasGen settings were not preserved")
+	}
+	if err := verifyAtlasMods(temp); err != nil {
+		t.Fatal(err)
+	}
+	for _, changed := range []string{full, `[]`, `["AtlasGen","AtlasGen"]`, `["Other"]`, `{`} {
+		put(t, filepath.Join(temp, "Mods", "enabled.json"), changed)
+		if verifyAtlasMods(temp) == nil {
+			t.Fatalf("accepted modified generation list %s", changed)
+		}
 	}
 	put(t, cfg, "{}")
 	size := sizes["atlas"]

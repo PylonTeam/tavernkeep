@@ -10,13 +10,49 @@ import (
 	"slices"
 )
 
+func readAtlasConfig(packDir string) ([]byte, error) {
+	return os.ReadFile(filepath.Join(packDir, "ModConfigs", "AtlasGen_WorldConfig.json"))
+}
+
 // AtlasSize uses the same defaults and bounds as AtlasGen's GeneralConfig.
 func AtlasSize(packDir string) (width, height int, err error) {
-	data, err := os.ReadFile(filepath.Join(packDir, "ModConfigs", "AtlasGen_WorldConfig.json"))
+	data, err := readAtlasConfig(packDir)
 	if err != nil {
 		return 0, 0, err
 	}
 	return atlasSize(data)
+}
+
+// AtlasGenerationSize checks settings for new worlds only. Existing saves
+// can still be hosted. Errors here are shown directly to the operator.
+func AtlasGenerationSize(packDir string) (width, height int, err error) {
+	data, err := readAtlasConfig(packDir)
+	if err != nil {
+		return 0, 0, errors.New("Cannot read the assigned AtlasGen config. Check the Adventure package.")
+	}
+	width, height, err = atlasSize(data)
+	if err != nil {
+		return 0, 0, err
+	}
+	type snow struct{ MinimumSnowHeightExtension, MaximumSnowHeightExtension int }
+	config := struct {
+		General struct{ RemoveDungeon, UniqueDungeonChestItems bool }
+		Snow    *snow
+	}{Snow: &snow{160, 200}}
+	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &config) != nil || config.Snow == nil {
+		return 0, 0, errors.New("Invalid AtlasGen snow or dungeon settings.")
+	}
+	minSnow, maxSnow := config.Snow.MinimumSnowHeightExtension, config.Snow.MaximumSnowHeightExtension
+	if minSnow > maxSnow {
+		return 0, 0, errors.New("AtlasGen's minimum snow height extension cannot exceed its maximum.")
+	}
+	if minSnow < 0 || maxSnow > 300 {
+		return 0, 0, errors.New("AtlasGen snow height extensions must be between 0 and 300.")
+	}
+	if config.General.RemoveDungeon && config.General.UniqueDungeonChestItems {
+		return 0, 0, errors.New("AtlasGen cannot guarantee unique dungeon chest items when the dungeon is removed.")
+	}
+	return width, height, nil
 }
 
 func atlasSize(data []byte) (width, height int, err error) {
@@ -92,30 +128,13 @@ func enabledMods(dir string) ([]string, error) {
 	if json.Unmarshal(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf")), &enabled) != nil || !slices.Contains(enabled, "AtlasGen") {
 		return nil, errors.New("AtlasGen must be enabled in the Adventure pack")
 	}
-	slices.Sort(enabled)
 	return enabled, nil
 }
 
+// Keep the assigned release intact for startup. Only AtlasGen and its settings
+// belong in the generator's private save, even when other mods are enabled.
 func preparePack(packDir, temp string) error {
-	for _, name := range []string{"Mods", "ModConfigs"} {
-		source := filepath.Join(packDir, name)
-		if info, err := os.Lstat(source); err != nil || !info.IsDir() {
-			return fmt.Errorf("invalid pack folder %s", name)
-		}
-		entries, err := os.ReadDir(source)
-		if err != nil {
-			return err
-		}
-		for _, file := range entries {
-			if !file.Type().IsRegular() {
-				return fmt.Errorf("unexpected entry in %s", name)
-			}
-			if err := copyNew(filepath.Join(source, file.Name()), filepath.Join(temp, name, file.Name())); err != nil {
-				return err
-			}
-		}
-	}
-	enabled, err := enabledMods(temp)
+	enabled, err := enabledMods(packDir)
 	if err != nil {
 		return err
 	}
@@ -123,9 +142,31 @@ func preparePack(packDir, temp string) error {
 		if !filepath.IsLocal(name) || filepath.Base(name) != name {
 			return errors.New("invalid enabled mod name")
 		}
-		if _, err := os.Stat(filepath.Join(temp, "Mods", name+".tmod")); err != nil {
+		if info, err := os.Lstat(filepath.Join(packDir, "Mods", name+".tmod")); err != nil || !info.Mode().IsRegular() {
 			return fmt.Errorf("missing enabled mod %s", name)
 		}
+	}
+	if info, err := os.Lstat(filepath.Join(packDir, "ModConfigs")); err != nil || !info.IsDir() {
+		return errors.New("invalid pack folder ModConfigs")
+	}
+	config := filepath.Join("ModConfigs", "AtlasGen_WorldConfig.json")
+	if info, err := os.Lstat(filepath.Join(packDir, config)); err != nil || !info.Mode().IsRegular() {
+		return errors.New("missing or invalid AtlasGen world config")
+	}
+	for _, path := range []string{filepath.Join("Mods", "AtlasGen.tmod"), config} {
+		if err := copyNew(filepath.Join(packDir, path), filepath.Join(temp, path)); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(filepath.Join(temp, "Mods", "enabled.json"), []byte(`["AtlasGen"]`), 0600)
+}
+
+// tML can rewrite enabled.json while loading mods. Check the private save
+// before publishing the world, independently of the hosting release.
+func verifyAtlasMods(temp string) error {
+	got, err := enabledMods(temp)
+	if err != nil || !slices.Equal(got, []string{"AtlasGen"}) {
+		return errors.New("only AtlasGen may be enabled during Adventure generation")
 	}
 	return nil
 }

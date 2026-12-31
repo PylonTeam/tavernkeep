@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -78,8 +77,8 @@ func Generate(ctx context.Context, directory string, o Options, host Host) error
 	return GeneratePack(ctx, directory, o, host, "", nil)
 }
 
-// GeneratePack works on a private copy of an approved release. An empty
-// packDir keeps the original unmodded generator for unmanaged servers.
+// GeneratePack runs only AtlasGen from the assigned Adventure release.
+// An empty packDir selects vanilla generation for other modes.
 func GeneratePack(ctx context.Context, directory string, o Options, host Host, packDir string, report func(Progress)) error {
 	if err := Validate(o); err != nil {
 		return err
@@ -127,7 +126,7 @@ func GeneratePack(ctx context.Context, directory string, o Options, host Host, p
 		if err := preparePack(packDir, temp); err != nil {
 			return err
 		}
-		size.width, size.height, err = AtlasSize(temp)
+		size.width, size.height, err = AtlasGenerationSize(temp)
 		if err != nil {
 			return err
 		}
@@ -139,10 +138,8 @@ func GeneratePack(ctx context.Context, directory string, o Options, host Host, p
 		report(Progress{Message: "Checking world save…", Overall: 100, Current: 100, Evil: o.Evil})
 	}
 	if packDir != "" {
-		want, err := enabledMods(packDir)
-		got, readErr := enabledMods(temp)
-		if err != nil || readErr != nil || !slices.Equal(got, want) {
-			return errors.New("tModLoader changed the enabled mods during generation")
+		if err := verifyAtlasMods(temp); err != nil {
+			return err
 		}
 	}
 
@@ -221,6 +218,18 @@ func ConsoleInput(text string) []byte {
 	return []byte(text)
 }
 
+// tML prints the failure to the dedicated console and can leave the menu
+// running. Do not copy exception details or file paths into the host error.
+func generatorFailure(line string) error {
+	switch {
+	case strings.Contains(line, "A problem was encountered during world generation"):
+		return errors.New("tModLoader reported a world generation error")
+	case strings.Contains(line, "Fatal Error"), strings.Contains(line, "An error occurred while loading"):
+		return errors.New("tModLoader failed to start world generation")
+	}
+	return nil
+}
+
 func generate(parent context.Context, h Host, temp string, o Options, modded bool, report func(Progress)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
@@ -236,8 +245,7 @@ func generate(parent context.Context, h Host, temp string, o Options, modded boo
 	// Do not pass host service credentials or startup hooks to tML.
 	cmd.Env = []string{"HOME=" + temp, "USERPROFILE=" + temp, "DOTNET_CLI_HOME=" + temp, "DOTNET_CLI_TELEMETRY_OPTOUT=1"}
 	if modded {
-		// Generation never accepts clients. Skip Pylon's native Steam server
-		// initialization with its offline sidecar setting, local to this child.
+		// Keep the generator offline even if the runtime tries to initialize Pylon.
 		cmd.Env = append(cmd.Env, "PYLON_SIDECAR_URL=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1",
 			"HTTPS_PROXY=http://127.0.0.1:1", "TMP="+temp, "TEMP="+temp, "APPDATA="+temp, "LOCALAPPDATA="+temp)
 	}
@@ -257,13 +265,14 @@ func generate(parent context.Context, h Host, temp string, o Options, modded boo
 
 	scanner := bufio.NewScanner(stdout)
 	listed := false
+	var failure error
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "1\t\t"+o.Name {
 			listed = true
 			break
 		}
-		if strings.Contains(line, "Fatal Error") || strings.Contains(line, "An error occurred while loading") {
+		if failure = generatorFailure(line); failure != nil {
 			break
 		}
 		if report != nil {
@@ -280,6 +289,9 @@ func generate(parent context.Context, h Host, temp string, o Options, modded boo
 	}
 	_ = cmd.Process.Kill()
 	_ = cmd.Wait()
+	if failure != nil {
+		return failure
+	}
 	if !listed {
 		if err := scanner.Err(); err != nil {
 			return fmt.Errorf("read world generator output: %w", err)

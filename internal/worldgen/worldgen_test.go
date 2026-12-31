@@ -169,6 +169,25 @@ func TestProgressLine(t *testing.T) {
 	}
 }
 
+func TestGeneratorFailure(t *testing.T) {
+	// Snow and dungeon failure messages from tML 2026.10.3.1. The dedicated
+	// server prints the same messages with an ERROR prefix on its console.
+	for _, line := range []string{
+		"[05:27:51.881] [.NET TP Worker/ERROR] [tML]: A problem was encountered during world generation",
+		"[05:28:27.153] [.NET TP Worker/ERROR] [tML]: AtlasGen/AtlasGenPasses : A problem was encountered during world generation",
+		"ERROR: A problem was encountered during world generation",
+		"Fatal Error",
+		"An error occurred while loading Example",
+	} {
+		if generatorFailure(line) == nil {
+			t.Errorf("missed %q", line)
+		}
+	}
+	if generatorFailure("12.2% - Generate Ice Biome - 3.1%") != nil {
+		t.Fatal("treated normal progress as a failure")
+	}
+}
+
 func TestGenerate(t *testing.T) {
 	dir := t.TempDir()
 	exe, err := os.Executable()
@@ -177,7 +196,15 @@ func TestGenerate(t *testing.T) {
 	}
 	t.Setenv("WORLDGEN_TEST_SECRET", "private")
 	host := Host{Executable: exe, Dir: dir, Args: []string{"-test.run=^TestWorldMenuProcess$", "--", "a prefix argument"}}
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	failed := host
+	failed.Args = append(slices.Clone(host.Args), "worldgen-error")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	err = Generate(ctx, dir, sample, failed)
+	cancel()
+	if err == nil || err.Error() != "tModLoader reported a world generation error" {
+		t.Fatalf("expected to stop on the console error before timeout, got %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	for _, mode := range []string{"broken", "success", "again"} {
 		bad := host
@@ -229,6 +256,12 @@ func TestWorldMenuProcess(t *testing.T) {
 		t.Fatal("not isolated")
 	}
 	if args[1] == "hang" {
+		time.Sleep(time.Minute)
+		return
+	}
+	if args[1] == "worldgen-error" {
+		fmt.Println("ERROR: AtlasGen/AtlasGenPasses : A problem was encountered during world generation")
+		fmt.Println("System.InvalidOperationException: private exception details")
 		time.Sleep(time.Minute)
 		return
 	}
