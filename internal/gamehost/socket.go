@@ -23,6 +23,10 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var request Request
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
 	dec.DisallowUnknownFields()
+	if r.Method == http.MethodPost && r.URL.Path == "/preview" {
+		h.servePreview(w, dec)
+		return
+	}
 	if r.Method != "POST" || r.URL.Path != "/control" || dec.Decode(&request) != nil || dec.Decode(new(any)) != io.EOF {
 		w.WriteHeader(http.StatusBadRequest)
 		return

@@ -103,10 +103,26 @@ Use a fresh server probe to determine whether players can connect.
 
 During generation, `generation` contains `evil`, the current pass `message`,
 and `overall` and `current` percentages from 0 to 100. An empty message means
-the generator is preparing. Only the return to `stopped` without a problem
-confirms that the save was verified and selected. While the wrapper is
-running and tModLoader is loading, optional `stage` reports a startup
-milestone such as `mods` or `world`. Progress updates keep the same revision.
+the generator is preparing. The optional `passes` list preserves order and
+repeated names. `passNumber` starts at 1. When `passRangeEnd` is present,
+the vanilla progress readings place the current pass in that inclusive
+range. `passesComplete` marks the end of generation passes. Only the return
+to `stopped` without a problem confirms that the save was verified and selected.
+
+While `state` is `generating`, AtlasGen may include `generation.preview` with
+`sequence`, sampled `width` and `height`, and original `worldWidth` and
+`worldHeight`. To read that frame, send a credentialed form to
+`POST /admin/host-preview` with the server `id`, the same host `revision`
+and the advertised `sequence`. The admin-only response is a gzip-encoded
+`application/octet-stream`. After browser decompression, read exactly
+`width * height` little-endian uint16 tile codes in column order. Cell
+`(x, y)` starts at byte `2 * (x * height + y)`. A 409 means the frame
+or job changed. Refresh `host.read` before requesting another frame.
+
+Progress updates keep the same `revision` throughout a generation job.
+During startup, optional `stage` gives the current milestone. `stageDetail`
+can name a task during `mods` or `content`, and `stagePercent` gives a
+0–100 reading during `world` or `liquids` when tModLoader reports one.
 
 The optional admin-only `health` object reports the systemd unit's
 `cpuPercent` (100 per core), `memoryBytes`, `uptimeSeconds` and `restarts`

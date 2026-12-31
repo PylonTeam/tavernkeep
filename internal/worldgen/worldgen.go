@@ -131,11 +131,8 @@ func GeneratePack(ctx context.Context, directory string, o Options, host Host, p
 			return err
 		}
 	}
-	if err := generate(ctx, host, temp, o, packDir != "", report); err != nil {
+	if err := generate(ctx, host, temp, o, size, report); err != nil {
 		return err
-	}
-	if report != nil {
-		report(Progress{Message: "Checking world save…", Overall: 100, Current: 100, Evil: o.Evil})
 	}
 	if packDir != "" {
 		if err := verifyAtlasMods(temp); err != nil {
@@ -230,9 +227,26 @@ func generatorFailure(line string) error {
 	return nil
 }
 
-func generate(parent context.Context, h Host, temp string, o Options, modded bool, report func(Progress)) error {
+// A malformed telemetry record must not stop generation. Drain oversized
+// records as a single line without interpreting a fragment as menu output.
+func generatorLine(r *bufio.Reader) (string, error) {
+	line, more, err := r.ReadLine()
+	if !more {
+		return string(line), err
+	}
+	if !bytes.HasPrefix(line, []byte("PYLON_")) {
+		return "", bufio.ErrTooLong
+	}
+	for more {
+		_, more, err = r.ReadLine()
+	}
+	return "", err
+}
+
+func generate(parent context.Context, h Host, temp string, o Options, size worldSize, report func(Progress)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
+	modded := o.Size == "atlas"
 	args := append([]string{}, h.Args...)
 	args = append(args, "-server", "-nosteam", "-steamworkshopfolder", filepath.Join(temp, "Workshop"),
 		"-tmlsavedirectory", temp, "-ip", "127.0.0.1", "-noupnp", "-language", "en-US")
@@ -245,6 +259,9 @@ func generate(parent context.Context, h Host, temp string, o Options, modded boo
 	// Do not pass host service credentials or startup hooks to tML.
 	cmd.Env = []string{"HOME=" + temp, "USERPROFILE=" + temp, "DOTNET_CLI_HOME=" + temp, "DOTNET_CLI_TELEMETRY_OPTOUT=1"}
 	if modded {
+		if report != nil {
+			cmd.Env = append(cmd.Env, "PYLON_WORLDGEN_PROGRESS=1", "PYLON_WORLDGEN_PREVIEW=1")
+		}
 		// Keep the generator offline even if the runtime tries to initialize Pylon.
 		cmd.Env = append(cmd.Env, "PYLON_SIDECAR_URL=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1",
 			"HTTPS_PROXY=http://127.0.0.1:1", "TMP="+temp, "TEMP="+temp, "APPDATA="+temp, "LOCALAPPDATA="+temp)
@@ -263,22 +280,36 @@ func generate(parent context.Context, h Host, temp string, o Options, modded boo
 		return fmt.Errorf("start world generator: %w", err)
 	}
 
-	scanner := bufio.NewScanner(stdout)
+	reader := bufio.NewReaderSize(stdout, bufio.MaxScanTokenSize)
+	progress := Progress{Evil: o.Evil}
 	listed := false
 	var failure error
-	for scanner.Scan() {
-		line := scanner.Text()
+	for {
+		line, err := generatorLine(reader)
+		if err != nil {
+			if err != io.EOF {
+				failure = fmt.Errorf("read world generator output: %w", err)
+			}
+			break
+		}
 		if line == "1\t\t"+o.Name {
 			listed = true
 			break
 		}
+		if modded && strings.HasPrefix(line, "PYLON_") {
+			if report != nil && (progress.telemetry(line) || progress.readPreview(line, temp, size)) {
+				report(progress)
+			}
+			continue
+		}
 		if failure = generatorFailure(line); failure != nil {
 			break
 		}
-		if report != nil {
-			if p, ok := progressLine(line, o.Evil); ok {
-				report(p)
+		if report != nil && progress.sample(line) {
+			if !modded {
+				progress.locateVanillaPass()
 			}
+			report(progress)
 		}
 	}
 	// No quit command exists in the world selector. Stop the blocked menu and
@@ -293,10 +324,11 @@ func generate(parent context.Context, h Host, temp string, o Options, modded boo
 		return failure
 	}
 	if !listed {
-		if err := scanner.Err(); err != nil {
-			return fmt.Errorf("read world generator output: %w", err)
-		}
 		return errors.New("tModLoader stopped before listing the generated world")
+	}
+	if report != nil {
+		progress.finish("Checking world save…")
+		report(progress)
 	}
 	return nil
 }

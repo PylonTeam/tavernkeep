@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -19,13 +20,62 @@ type hostClient interface {
 	Send(context.Context, gamehost.Request) (gamehost.Status, error)
 }
 
+type previewClient interface {
+	Preview(context.Context, gamehost.PreviewRequest) ([]byte, error)
+}
+
+func hostServer(id string) communityServer {
+	for _, s := range communityServers {
+		if s.ID == id {
+			return s
+		}
+	}
+	return communityServer{}
+}
+
 // Lifecycle and world operations must still work when Pylon is offline.
 // Use the same signed-in admin policy but a separate local host transport.
 func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
-	r.POST("/admin/host", func(c *gin.Context) {
+	admin := r.Group("/admin", func(c *gin.Context) {
 		c.Header("Cache-Control", "private, no-store")
 		c.Header("X-Content-Type-Options", "nosniff")
-	}, auth.requireAdmin, func(c *gin.Context) {
+	}, auth.requireAdmin)
+	admin.POST("/host-preview", func(c *gin.Context) {
+		client, ok := host.(previewClient)
+		if !ok {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		req := c.Request
+		req.Body = http.MaxBytesReader(c.Writer, req.Body, 8192)
+		if req.ParseForm() != nil {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		form := req.PostForm
+		server := hostServer(form.Get("id"))
+		revision := form.Get("revision")
+		sequence, err := strconv.ParseUint(form.Get("sequence"), 10, 32)
+		if len(form) != 3 || len(form["id"]) != 1 || len(form["revision"]) != 1 || len(form["sequence"]) != 1 ||
+			server.Port == 0 || revision == "" || err != nil || sequence == 0 {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		frame, err := client.Preview(req.Context(), gamehost.PreviewRequest{
+			Server: server.ID, Port: server.Port, Revision: revision, Sequence: uint32(sequence),
+		})
+		if errors.Is(err, gamehost.ErrPreviewChanged) {
+			c.AbortWithStatus(http.StatusConflict)
+			return
+		}
+		if err != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		c.Header("Content-Encoding", "gzip")
+		c.Data(http.StatusOK, "application/octet-stream", frame)
+	})
+	admin.POST("/host", func(c *gin.Context) {
 		if host == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Linux host controls are not configured."})
 			return
@@ -37,15 +87,9 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 			return
 		}
 		form := req.PostForm
-		cmd := gamehost.Request{Server: form.Get("id"), Action: form.Get("action")}
-		adventure := false
-		for _, s := range communityServers {
-			if s.ID == cmd.Server {
-				cmd.Port = s.Port
-				adventure = s.Mode == "adventure"
-				break
-			}
-		}
+		server := hostServer(form.Get("id"))
+		cmd := gamehost.Request{Server: server.ID, Port: server.Port, Action: form.Get("action")}
+		adventure := server.Mode == "adventure"
 		payload := strings.TrimSpace(form.Get("payload"))
 		dec := json.NewDecoder(strings.NewReader(payload))
 		dec.DisallowUnknownFields()
