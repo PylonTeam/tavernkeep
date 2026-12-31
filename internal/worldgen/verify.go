@@ -78,8 +78,7 @@ func (m *metadata) read(f *os.File, length int64) error {
 	return binary.Read(header, binary.LittleEndian, &m.worldSettings)
 }
 
-func verifyWorld(path string, o Options) error {
-	size := sizes[o.Size]
+func verifyWorld(path string, o Options, size worldSize) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err

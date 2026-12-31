@@ -19,6 +19,34 @@ import (
 
 const runnerLiteral = "a path with spaces & $literal"
 
+func TestStartupOutput(t *testing.T) {
+	var stages []string
+	out := startupOutput{report: func(stage string) { stages = append(stages, stage) }}
+	for _, data := range []string{strings.Repeat("x", 10000), "\nFinding Mo", "ds...\r\nConstructing Mods...\nAdding Content: Example\n",
+		"Adding Recipes...\nLoading world data: 1%\nLoading world data: 42%\nSettling liquids 45%\n",
+		"Running engine preload...\nListening on port 1234\nServer started\nFinding Mods...\n"} {
+		out.Write([]byte(data))
+	}
+	if strings.Join(stages, ",") != "mods,content,recipes,world,liquids,engine,listening,ready" {
+		t.Fatal(stages)
+	}
+}
+
+func TestStartupStageBelongsToCurrentGame(t *testing.T) {
+	h, s := fixture(t)
+	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
+	active := waitFor(t, h, s, "running")
+	for data, want := range map[string]string{"1 world": "world", "0 world": "", "1 ready": "", "1 unknown": ""} {
+		if err := os.WriteFile(filepath.Join(s.WorldDir, progressFile), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		current := require(t, h, s.request("read", Status{}))
+		if current.Stage != want || current.Revision != active.Revision {
+			t.Fatalf("snapshot for %q: %+v", data, current)
+		}
+	}
+}
+
 // Run only the test executable in a temporary directory. Bound the child
 // independently so a broken shutdown cannot strand a test process.
 func TestGameRunnerChild(t *testing.T) {

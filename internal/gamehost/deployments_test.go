@@ -74,6 +74,11 @@ func TestDeploymentLifecycle(t *testing.T) {
 		if err := os.MkdirAll(w, 0700); err != nil {
 			t.Fatal(err)
 		}
+		if i == 1 {
+			if err := os.WriteFile(filepath.Join(w, "Adventure_204.wld"), []byte("existing"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		cfg.Servers = append(cfg.Servers, Server{ID: id, Port: 49000 + i, WorldDir: w, AllowGeneration: true,
 			Launch: worldgen.Host{Dir: root, Executable: filepath.Join(root, "unused"), Args: []string{"-tmlsavedirectory", dir}}})
 	}
@@ -123,6 +128,9 @@ func TestDeploymentLifecycle(t *testing.T) {
 	one, two := cfg.Servers[0], cfg.Servers[1]
 	read := one.request("read", Status{})
 	before := require(t, host, read)
+	if before.AdventureFloor != 205 || before.Atlas == nil || *before.Atlas != (Dimensions{4586, 1286}) {
+		t.Fatal(before)
+	}
 	for _, s := range []Server{one, two} {
 		if err = installAssigned(cfg.PackRoot, s, ""); err != nil {
 			t.Fatal(err)
@@ -153,7 +161,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 		t.Fatal("upload or assignment interrupted a server")
 	}
 	after := require(t, host, read)
-	if after.Revision == before.Revision {
+	if after.Revision == before.Revision || after.Atlas.Width != 4200 {
 		t.Fatal(after)
 	}
 	if err = installAssigned(cfg.PackRoot, one, ""); err != nil {

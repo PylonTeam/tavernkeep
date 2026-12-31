@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
+	"time"
 
 	"resin/tavernkeep/internal/worldgen"
 )
@@ -61,6 +63,14 @@ func (s *instance) runGame(ctx context.Context, packRoot string) error {
 	if !s.portFree() {
 		return fmt.Errorf("game port %d is in use", s.config.Port)
 	}
+	id := os.Getenv("INVOCATION_ID")
+	output := &startupOutput{report: func(stage string) {
+		if id != "" {
+			// Progress is advisory. It must never prevent starting or saving.
+			_ = s.store(progressFile, id+" "+stage)
+		}
+	}}
+	output.set("preparing")
 	if err := installAssigned(packRoot, s.config, file); err != nil {
 		return fmt.Errorf("prepare assigned game files: %w", err)
 	}
@@ -72,6 +82,11 @@ func (s *instance) runGame(ctx context.Context, packRoot string) error {
 	cmd := exec.Command(launch.Executable, args...)
 	cmd.Dir = launch.Dir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	if id != "" {
+		output.set("launching")
+		cmd.Stdout = io.MultiWriter(os.Stdout, output)
+		cmd.WaitDelay = 2 * time.Second // a descendant may inherit stdout
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -84,7 +99,15 @@ func (s *instance) runGame(ctx context.Context, packRoot string) error {
 	}
 
 	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	go func() {
+		err := cmd.Wait()
+		if errors.Is(err, exec.ErrWaitDelay) {
+			// tML itself exited successfully. An inherited stdout descriptor
+			// must not turn a clean save into a failed restart.
+			err = nil
+		}
+		done <- err
+	}()
 	select {
 	case err := <-done:
 		if err != nil {

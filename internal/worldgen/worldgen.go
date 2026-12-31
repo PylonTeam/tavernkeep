@@ -1,4 +1,4 @@
-// Package worldgen creates vanilla Terraria 1.4.4.9 worlds using a private
+// Package worldgen creates Terraria 1.4.4.9 worlds using a private
 // tModLoader dedicated-server menu. It never selects a world to host.
 package worldgen
 
@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -39,8 +40,11 @@ type Options struct {
 }
 
 // Dedicated menu positions start at 1.
-var sizes = map[string]struct{ choice, width, height int }{
+type worldSize struct{ choice, width, height int }
+
+var sizes = map[string]worldSize{
 	"small": {1, 4200, 1200}, "medium": {2, 6400, 1800}, "large": {3, 8400, 2400},
+	"atlas": {choice: 2}, // AtlasGen replaces the menu size before generation.
 }
 var difficulties = map[string]int{"classic": 1, "expert": 2, "master": 3, "journey": 4}
 var evils = map[string]int{"random": 1, "corruption": 2, "crimson": 3}
@@ -71,11 +75,20 @@ func Validate(o Options) error {
 // Generate requires an existing empty staging directory. Only the verified
 // <Name>.wld and <Name>.twld are placed there. The caller publishes the pair.
 func Generate(ctx context.Context, directory string, o Options, host Host) error {
+	return GeneratePack(ctx, directory, o, host, "", nil)
+}
+
+// GeneratePack works on a private copy of an approved release. An empty
+// packDir keeps the original unmodded generator for unmanaged servers.
+func GeneratePack(ctx context.Context, directory string, o Options, host Host, packDir string, report func(Progress)) error {
 	if err := Validate(o); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if (o.Size == "atlas") != (packDir != "") {
+		return errors.New("AtlasGen requires an approved Adventure pack and the AtlasGen size")
 	}
 	info, err := os.Lstat(directory)
 	if err != nil {
@@ -100,20 +113,44 @@ func Generate(ctx context.Context, directory string, o Options, host Host) error
 		return err
 	}
 	defer os.RemoveAll(temp)
-	for _, name := range []string{"Workshop", "Mods", "Worlds"} {
+	for _, name := range []string{"Workshop", "Mods", "Worlds", "ModConfigs", "Logs"} {
 		if err := os.Mkdir(filepath.Join(temp, name), 0700); err != nil {
 			return err
 		}
 	}
-	if err := os.WriteFile(filepath.Join(temp, "Mods", "enabled.json"), []byte("[]"), 0600); err != nil {
+	size := sizes[o.Size]
+	if packDir == "" {
+		if err := os.WriteFile(filepath.Join(temp, "Mods", "enabled.json"), []byte("[]"), 0600); err != nil {
+			return err
+		}
+	} else {
+		if err := preparePack(packDir, temp); err != nil {
+			return err
+		}
+		size.width, size.height, err = AtlasSize(temp)
+		if err != nil {
+			return err
+		}
+	}
+	if err := generate(ctx, host, temp, o, packDir != "", report); err != nil {
 		return err
 	}
-	if err := generate(ctx, host, temp, o); err != nil {
-		return err
+	if report != nil {
+		report(Progress{Message: "Checking world save…", Overall: 100, Current: 100, Evil: o.Evil})
+	}
+	if packDir != "" {
+		want, err := enabledMods(packDir)
+		got, readErr := enabledMods(temp)
+		if err != nil || readErr != nil || !slices.Equal(got, want) {
+			return errors.New("tModLoader changed the enabled mods during generation")
+		}
 	}
 
 	// tML can normalize spaces in the filename. The name inside the file is exact.
 	worlds := filepath.Join(temp, "Worlds")
+	if info, err := os.Lstat(worlds); err != nil || !info.IsDir() {
+		return errors.New("missing or invalid generated worlds folder")
+	}
 	entries, err = os.ReadDir(worlds)
 	if err != nil {
 		return err
@@ -130,7 +167,7 @@ func Generate(ctx context.Context, directory string, o Options, host Host) error
 	if base == "" {
 		return errors.New("generator produced no world")
 	}
-	if err := verifyWorld(base+".wld", o); err != nil {
+	if err := verifyWorld(base+".wld", o, size); err != nil {
 		return fmt.Errorf("verify world: %w", err)
 	}
 	if err := verifyModData(base + ".twld"); err != nil {
@@ -184,16 +221,26 @@ func ConsoleInput(text string) []byte {
 	return []byte(text)
 }
 
-func generate(parent context.Context, h Host, temp string, o Options) error {
+func generate(parent context.Context, h Host, temp string, o Options, modded bool, report func(Progress)) error {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Minute)
 	defer cancel()
 	args := append([]string{}, h.Args...)
 	args = append(args, "-server", "-nosteam", "-steamworkshopfolder", filepath.Join(temp, "Workshop"),
 		"-tmlsavedirectory", temp, "-ip", "127.0.0.1", "-noupnp", "-language", "en-US")
-	cmd := exec.CommandContext(ctx, h.Executable, args...)
+	exe := h.Executable
+	if modded && runtime.GOOS == "linux" {
+		exe, args = sandbox(h, temp, args)
+	}
+	cmd := exec.CommandContext(ctx, exe, args...)
 	cmd.Dir = h.Dir
 	// Do not pass host service credentials or startup hooks to tML.
 	cmd.Env = []string{"HOME=" + temp, "USERPROFILE=" + temp, "DOTNET_CLI_HOME=" + temp, "DOTNET_CLI_TELEMETRY_OPTOUT=1"}
+	if modded {
+		// Generation never accepts clients. Skip Pylon's native Steam server
+		// initialization with its offline sidecar setting, local to this child.
+		cmd.Env = append(cmd.Env, "PYLON_SIDECAR_URL=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1",
+			"HTTPS_PROXY=http://127.0.0.1:1", "TMP="+temp, "TEMP="+temp, "APPDATA="+temp, "LOCALAPPDATA="+temp)
+	}
 	for _, name := range []string{"PATH", "SystemRoot", "WINDIR", "DOTNET_ROOT", "LD_LIBRARY_PATH", "LANG", "LC_ALL"} {
 		if v, ok := os.LookupEnv(name); ok {
 			cmd.Env = append(cmd.Env, name+"="+v)
@@ -211,12 +258,18 @@ func generate(parent context.Context, h Host, temp string, o Options) error {
 	scanner := bufio.NewScanner(stdout)
 	listed := false
 	for scanner.Scan() {
-		if scanner.Text() == "1\t\t"+o.Name {
+		line := scanner.Text()
+		if line == "1\t\t"+o.Name {
 			listed = true
 			break
 		}
-		if strings.Contains(scanner.Text(), "Fatal Error") {
+		if strings.Contains(line, "Fatal Error") || strings.Contains(line, "An error occurred while loading") {
 			break
+		}
+		if report != nil {
+			if p, ok := progressLine(line, o.Evil); ok {
+				report(p)
+			}
 		}
 	}
 	// No quit command exists in the world selector. Stop the blocked menu and

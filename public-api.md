@@ -84,10 +84,13 @@ configured server port. The browser never supplies a launch command or path.
 | `host.generate` | Current `revision` and `options` with `name`, `seed`, `size`, `difficulty`, `evil` |
 
 Use lowercase values for size (small, medium, large), difficulty (journey,
-classic, expert, master) and evil (random, corruption, crimson). A blank
-seed requests a random seed. On Adventure, Tavernkeep overwrites the name
-with `Adventure_<number>` based on the number of completed PvP Adventure
-matches plus one when generation begins.
+classic, expert, master) and evil (random, corruption, crimson). When
+`atlas: {width, height}` is present, send `size: "atlas"`. Dimensions come
+from the assigned package. A blank seed requests a random seed. On Adventure,
+Tavernkeep overrides the submitted name. `nextName` previews the first number
+above the completed Adventure count, existing numbered saves and prior SQLite
+reservations. Reservation happens before dispatch. Interrupted or rejected
+requests can leave gaps so an uncertain allocation is never reused.
 
 Each successful request returns `revision`, `state`, `worlds`, `selected`,
 `canGenerate` and optional `problem` or `nextName`. Each world contains an
@@ -96,6 +99,13 @@ The Host tab polls `host.read` every five seconds while visible, more often
 during transitions. States are `stopped`, `starting`, `running`, `stopping`,
 `restarting`, `generating` and `crashed`. Running means the service is active.
 Use a fresh server probe to determine whether players can connect.
+
+During generation, `generation` contains `evil`, the current pass `message`,
+and `overall` and `current` percentages from 0 to 100. An empty message means
+the generator is preparing. Only the return to `stopped` without a problem
+confirms that the save was verified and selected. While the wrapper is
+running and tModLoader is loading, optional `stage` reports a startup
+milestone such as `mods` or `world`. Progress updates keep the same revision.
 
 The optional admin-only `health` object reports the systemd unit's
 `cpuPercent` (100 per core), `memoryBytes`, `uptimeSeconds` and `restarts`

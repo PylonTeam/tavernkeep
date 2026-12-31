@@ -9,14 +9,29 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"resin/tavernkeep/internal/packs"
 	"resin/tavernkeep/internal/worldgen"
 )
 
 const generated = "PylonWorlds"
 const selection = ".pylon-world"
+
+// Include pre-migration saves when the API first reserves a number.
+func worldFloor(list []World) int {
+	next := 1
+	for _, w := range list {
+		if suffix, ok := strings.CutPrefix(w.Name, "Adventure_"); ok {
+			if n, err := strconv.ParseUint(suffix, 10, 32); err == nil {
+				next = max(next, int(n)+1)
+			}
+		}
+	}
+	return next
+}
 
 type World struct {
 	ID      string `json:"id"`
@@ -124,7 +139,19 @@ func (s *instance) generate(options worldgen.Options) error {
 	defer os.RemoveAll(stage)
 	ctx, cancel := context.WithTimeout(s.host.ctx, 15*time.Minute)
 	defer cancel()
-	if err := s.host.generate(ctx, stage, options, *s.host.config.Generator); err != nil {
+	var pack string
+	if options.Size == "atlas" {
+		if err := packs.Verify(s.packDir, s.packID); err != nil {
+			return err
+		}
+		pack = s.packDir
+	}
+	err = s.host.generate(ctx, stage, options, *s.host.config.Generator, pack, func(progress worldgen.Progress) {
+		s.mu.Lock()
+		s.generation = &progress
+		s.mu.Unlock()
+	})
+	if err != nil {
 		return err
 	}
 	if ctx.Err() != nil {

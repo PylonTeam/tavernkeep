@@ -179,7 +179,10 @@ func TestGenerationAndRollback(t *testing.T) {
 	}
 	r.Options = opts
 	ready := make(chan struct{})
-	h.generate = func(ctx context.Context, dir string, o worldgen.Options, _ worldgen.Host) error {
+	progress := make(chan struct{})
+	h.generate = func(ctx context.Context, dir string, o worldgen.Options, _ worldgen.Host, _ string, report func(worldgen.Progress)) error {
+		report(worldgen.Progress{Overall: 36.2, Current: 77, Message: "Generating large caves", Evil: o.Evil})
+		close(progress)
 		select {
 		case <-ready:
 		case <-ctx.Done():
@@ -193,15 +196,24 @@ func TestGenerationAndRollback(t *testing.T) {
 		return nil
 	}
 	busy := require(t, h, r)
-	if busy.State != "generating" {
+	if busy.State != "generating" || busy.Generation == nil || busy.Generation.Evil != opts.Evil {
 		t.Fatal(busy)
+	}
+	select {
+	case <-progress:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no progress")
+	}
+	now := require(t, h, s.request("read", Status{}))
+	if now.Revision != busy.Revision || now.Generation == nil || now.Generation.Overall != 36.2 || now.Generation.Current != 77 || busy.Generation.Message != "" {
+		t.Fatalf("bad progress snapshot: %+v", now)
 	}
 	if _, err := h.Apply(s.request("start", busy)); err == nil {
 		t.Fatal("started during world generation")
 	}
 	close(ready)
 	next := waitFor(t, h, s, "stopped")
-	if len(next.Worlds) != 3 || next.Selected == st.Selected || next.Problem != "" {
+	if len(next.Worlds) != 3 || next.Selected == st.Selected || next.Problem != "" || next.Generation != nil {
 		t.Fatal(next)
 	}
 	for _, ext := range []string{".wld", ".twld"} {
@@ -213,13 +225,13 @@ func TestGenerationAndRollback(t *testing.T) {
 	back := s.request("select", next)
 	back.World = st.Selected
 	restored := require(t, h, back)
-	h.generate = func(context.Context, string, worldgen.Options, worldgen.Host) error {
+	h.generate = func(context.Context, string, worldgen.Options, worldgen.Host, string, func(worldgen.Progress)) error {
 		return errors.New("test generation failure")
 	}
 	r.Revision = restored.Revision
 	require(t, h, r)
 	failed := waitFor(t, h, s, "stopped")
-	if failed.Selected != st.Selected || failed.Problem == "" || len(failed.Worlds) != 3 {
+	if failed.Selected != st.Selected || failed.Problem == "" || len(failed.Worlds) != 3 || failed.Generation != nil {
 		t.Fatal(failed)
 	}
 }

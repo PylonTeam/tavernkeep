@@ -127,7 +127,7 @@ func TestWorldVerification(t *testing.T) {
 	}
 	put(sampleWorld())
 	for _, wanted := range []Options{sample, {sample.Name, sample.Size, sample.Difficulty, "random", ""}} {
-		if err := verifyWorld(p, wanted); err != nil {
+		if err := verifyWorld(p, wanted, sizes[wanted.Size]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -138,7 +138,7 @@ func TestWorldVerification(t *testing.T) {
 		{sample.Name, "medium", "expert", "corruption", "12345"},
 		{sample.Name, "medium", "expert", "crimson", "12"},
 	} {
-		if verifyWorld(p, other) == nil {
+		if verifyWorld(p, other, sizes[other.Size]) == nil {
 			t.Errorf("accepted mismatched world: %+v", other)
 		}
 	}
@@ -146,13 +146,26 @@ func TestWorldVerification(t *testing.T) {
 		blob := sampleWorld()
 		blob[offset] ^= 0xff
 		put(blob)
-		if verifyWorld(p, sample) == nil {
+		if verifyWorld(p, sample, sizes[sample.Size]) == nil {
 			t.Errorf("accepted corruption at %d", offset)
 		}
 	}
 	put(sampleWorld()[:1300])
-	if verifyWorld(p, sample) == nil {
+	if verifyWorld(p, sample, sizes[sample.Size]) == nil {
 		t.Error("accepted unfinished world")
+	}
+}
+
+func TestProgressLine(t *testing.T) {
+	got, ok := progressLine("12,3% - Making caves - layer 1 - 4.5%", "corruption")
+	if !ok || got.Overall != 12.3 || got.Current != 4.5 || got.Message != "Making caves - layer 1" || got.Evil != "corruption" {
+		t.Fatal(got)
+	}
+	for _, line := range []string{"Loading world data: 4%", "100% -  - 0%", "-1% - Bad - 0%", "0% - Bad - 101%",
+		"NaN% - Bad - 42%", "11% - Bad\ttext - 40%", "43% - " + strings.Repeat("x", 513) + " - 1%"} {
+		if _, ok := progressLine(line, "random"); ok {
+			t.Errorf("accepted %q", line)
+		}
 	}
 }
 
@@ -169,7 +182,15 @@ func TestGenerate(t *testing.T) {
 	for _, mode := range []string{"broken", "success", "again"} {
 		bad := host
 		bad.Args = append(slices.Clone(host.Args), mode)
-		err = Generate(ctx, dir, sample, bad)
+		var stages []Progress
+		err = GeneratePack(ctx, dir, sample, bad, "", func(p Progress) { stages = append(stages, p) })
+		if mode == "again" {
+			if len(stages) != 0 {
+				t.Fatal("started generation in a non-empty directory")
+			}
+		} else if len(stages) != 2 || stages[0].Message != "Generating large caves" || stages[0].Current != 4.7 || stages[0].Evil != "crimson" || stages[1].Overall != 100 {
+			t.Fatalf("bad menu progress: %+v", stages)
+		}
 		if mode == "success" && err != nil || mode != "success" && err == nil {
 			t.Fatalf("%s: %v", mode, err)
 		}
@@ -229,6 +250,7 @@ func TestWorldMenuProcess(t *testing.T) {
 	if err := os.WriteFile(path+".twld", data.Bytes(), 0600); err != nil {
 		t.Fatal(err)
 	}
+	fmt.Println("7.3% - Generating large caves - 4.7%")
 	fmt.Println("1\t\t" + sample.Name)
 	time.Sleep(time.Minute)
 }

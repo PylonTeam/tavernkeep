@@ -47,10 +47,11 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
    `-official` takes the secret file path. `-live` enables map capture. For
    isolated tests omit both, use an empty mod set, a disposable save and a
    loopback binding.
-5. For vanilla world creation use a separate complete tModLoader 1.4.4.9
-   installation under `generator` with the DLL argument only. Enable
-   `allowGeneration` for the relevant instances. The generator uses a fresh
-   temporary save, empty workshop and English menu with mods disabled.
+5. Use a separate complete tModLoader 1.4.4.9 installation under `generator`
+   with the DLL argument only. Enable `allowGeneration` for the relevant
+   instances. The generator uses a fresh temporary save, empty workshop and
+   English menu. Managed Adventure uses the assigned mods and AtlasGen.
+   Other modes keep vanilla generation.
 6. Install both service files under `/etc/systemd/system/` and
    [the Polkit rule](49-pylon-host.rules) in `/etc/polkit-1/rules.d/`.
    The rule permits only starting and stopping the eight named game units.
@@ -77,6 +78,12 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
   and waits. A website restart requires a successful stop before starting
   a replacement. A stop timeout can force termination after 180 seconds.
   Inspect the game journal and saved world before starting after a failure.
+- The wrapper copies tModLoader output to the journal and writes startup
+  milestones to `.pylon-progress` in the instance's world directory. The
+  controller only reads a milestone for the current systemd invocation.
+  Update both Tavernkeep and the `pylon-host` binary for progress reporting.
+  Existing game processes pick up the wrapper on their next normal start.
+  Generation reports progress directly from the private tModLoader menu.
 - Systemd retries unexpected exits after 10 seconds, with a limit of four
   starts per five minutes including manual starts. A failed unit stays
   down after the limit. Check `journalctl -u pylon-game@adventure-1.service`
