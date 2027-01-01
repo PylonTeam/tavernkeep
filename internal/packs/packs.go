@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,25 +43,42 @@ type Edit struct {
 }
 
 const (
-	enabled = "Mods/enabled.json"
-	maxPack = 256 << 20
+	enabled     = "Mods/enabled.json"
+	maxPack     = 256 << 20
+	MaxFilename = 160
+	MaxUpload   = 128 << 20 // Combined payload, excluding multipart headers.
 )
 
 var (
+	releaseID  = regexp.MustCompile("^[a-f0-9]{64}$")
 	modName    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,95}$`)
 	configName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*_[A-Za-z_][A-Za-z0-9_]*\.json$`)
 )
 
+func ValidID(id string) bool { return releaseID.MatchString(id) }
+
 // ValidUpload accepts flat mod or ModConfig filenames. The enabled list is
 // generated from the existing pack and uploaded mods, never from a web form.
 func ValidUpload(name string) bool {
-	if len(name) > 160 || !filepath.IsLocal(name) {
+	if len(name) > MaxFilename || !filepath.IsLocal(name) {
 		return false
 	}
 	if stem, ok := strings.CutSuffix(name, ".tmod"); ok {
 		return modName.MatchString(stem)
 	}
 	return configName.MatchString(name)
+}
+
+func ValidConfigName(name string) bool {
+	return strings.HasSuffix(name, ".json") && ValidUpload(name)
+}
+
+// Apply the same file limits while streaming uploads and reading them back.
+func FileLimit(name string) int64 {
+	if strings.HasSuffix(name, ".tmod") {
+		return MaxUpload
+	}
+	return 1 << 20
 }
 
 func openDir(dir string) (*os.Root, error) {
@@ -75,15 +93,11 @@ func openDir(dir string) (*os.Root, error) {
 }
 
 func readFile(root *os.Root, path string) ([]byte, error) {
-	limit := int64(1 << 20)
-	if strings.HasSuffix(path, ".tmod") {
-		limit = 128 << 20
-	}
 	info, err := root.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Size() > limit {
+	if !info.Mode().IsRegular() || info.Size() > FileLimit(path) {
 		return nil, fmt.Errorf("%s is unsafe or too large", path)
 	}
 	f, err := root.Open(path)
@@ -203,13 +217,15 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 		return zero, nil, errors.New("missing or invalid Mods/enabled.json")
 	}
 	modSet := map[string]bool{}
-	var paths []string
+	// Exact upload names replace base files. Check case-only collisions
+	// separately after gathering the complete package.
+	inputs := map[string]*os.Root{}
 	for _, name := range names {
 		if !modName.MatchString(name) || modSet[name] {
 			return zero, nil, errors.New("invalid or duplicate mod in enabled.json")
 		}
 		modSet[name] = true
-		paths = append(paths, name+".tmod")
+		inputs[name+".tmod"] = base
 	}
 	if edit != nil {
 		entries, err := fs.ReadDir(base.FS(), "Mods")
@@ -227,7 +243,7 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 			}
 			if !modSet[name] {
 				modSet[name] = false
-				paths = append(paths, key)
+				inputs[key] = base
 			}
 		}
 	}
@@ -249,7 +265,6 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 		}
 		list, _ = json.Marshal(names)
 	}
-	inputs := map[string]*os.Root{}
 	if uploadDir != "" {
 		src, err := openDir(uploadDir)
 		if err != nil {
@@ -267,14 +282,11 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 				return zero, nil, errors.New("unexpected upload filename or type")
 			}
 			inputs[key] = src
-			if name, ok := strings.CutSuffix(key, ".tmod"); ok {
+			if name, mod := strings.CutSuffix(key, ".tmod"); mod {
 				if _, exists := modSet[name]; !exists {
 					names = append(names, name)
-					paths = append(paths, key)
 					modSet[name] = true
 				}
-			} else {
-				paths = append(paths, key)
 			}
 		}
 		if len(names) != baseline {
@@ -290,49 +302,55 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 			return zero, nil, err
 		}
 	}
-	managed := func(filename string) bool {
-		for name := range modSet {
-			if strings.HasPrefix(filename, name+"_") {
-				return true
-			}
-		}
-		return false
-	}
 	configs, err := fs.ReadDir(base.FS(), "ModConfigs")
 	if err != nil && !os.IsNotExist(err) {
 		return zero, nil, err
 	}
 	for _, entry := range configs {
 		key := entry.Name()
-		if configName.MatchString(key) && managed(key) && inputs[key] == nil {
-			paths = append(paths, key)
+		if configName.MatchString(key) && ownsConfig(modSet, key) && inputs[key] == nil {
+			inputs[key] = base
 		}
 	}
-	if len(paths) > 512 {
+	return readPack(base, inputs, modSet, list)
+}
+
+// Configs stay with their mod even when it is disabled.
+func ownsConfig(mods map[string]bool, filename string) bool {
+	for name := range mods {
+		if strings.HasPrefix(filename, name+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+func readPack(base *os.Root, inputs map[string]*os.Root, mods map[string]bool, list []byte) (Manifest, []file, error) {
+	var zero Manifest
+	if len(inputs) > 512 {
 		return zero, nil, errors.New("too many package files")
 	}
-	slices.Sort(paths)
 	out := Manifest{Configs: []string{}}
 	seen := map[string]bool{}
 	files := []file{{enabled, list}}
 	var refs []dependency
 	total := len(list)
-	for _, key := range paths {
+	for _, key := range slices.Sorted(maps.Keys(inputs)) {
 		lower := strings.ToLower(key)
 		if seen[lower] {
 			return zero, nil, fmt.Errorf("duplicate filename %s", key)
 		}
 		seen[lower] = true
-		mod := strings.HasSuffix(key, ".tmod")
+		name, mod := strings.CutSuffix(key, ".tmod")
 		path := "ModConfigs/" + key
 		if mod {
 			path = "Mods/" + key
-		} else if !managed(key) {
+		} else if !ownsConfig(mods, key) {
 			return zero, nil, fmt.Errorf("%s does not belong to a mod in this package", key)
 		}
-		src, from := base, path
-		if inputs[key] != nil {
-			src, from = inputs[key], key
+		src, from := inputs[key], key
+		if src == base {
+			from = path
 		}
 		data, err := readFile(src, from)
 		if err != nil {
@@ -343,11 +361,11 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 			return zero, nil, errors.New("combined pack exceeds 256 MiB")
 		}
 		if mod {
-			m, deps, err := parseMod(data, strings.TrimSuffix(key, ".tmod"))
+			m, deps, err := parseMod(data, name)
 			if err != nil {
 				return zero, nil, fmt.Errorf("%s: %w", key, err)
 			}
-			if modSet[m.Name] {
+			if mods[m.Name] {
 				refs = append(refs, deps...)
 				out.Mods = append(out.Mods, m)
 			} else {
@@ -406,7 +424,7 @@ func Verify(dir, id string) error {
 // Config reads only a validated config from the exact immutable release.
 // Keep its original JSON text so large numbers and whitespace survive edits.
 func Config(dir, id, name string) (string, error) {
-	if !ValidUpload(name) || !configName.MatchString(name) {
+	if !ValidConfigName(name) {
 		return "", errors.New("invalid config filename")
 	}
 	files, err := verified(dir, id)

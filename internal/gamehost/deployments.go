@@ -2,7 +2,6 @@ package gamehost
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +17,7 @@ import (
 	"resin/tavernkeep/internal/packs"
 )
 
-const UploadLimit = 129 << 20 // 128 MiB plus multipart headers
+const UploadLimit = packs.MaxUpload + (1 << 20) // Allow for multipart headers.
 
 type change struct {
 	mode, action, revision, upload string
@@ -34,9 +33,13 @@ func (d *change) read(r *http.Request) error {
 	if err != nil {
 		return errors.New("Expected a multipart upload.")
 	}
-	fields := map[string]bool{}
 	var mod, enabled string
-	remaining := int64(128 << 20)
+	fields := map[string]*string{
+		"mode": &d.mode, "action": &d.action, "revision": &d.revision,
+		"mod": &mod, "enabled": &enabled, "name": &d.config,
+	}
+	seen := map[string]bool{}
+	remaining := int64(packs.MaxUpload)
 	for n := 0; ; n++ {
 		p, err := reader.NextPart()
 		if err == io.EOF {
@@ -52,22 +55,14 @@ func (d *change) read(r *http.Request) error {
 		key := p.FormName()
 		if key == "files" {
 			name := params["filename"]
-			if !packs.ValidUpload(name) || fields[strings.ToLower(name)] {
+			lower := strings.ToLower(name)
+			if !packs.ValidUpload(name) || seen[lower] {
 				return errors.New("Use unique original .tmod and ModName_ConfigName.json filenames.")
 			}
-			fields[strings.ToLower(name)] = true
-			limit := remaining
-			if filepath.Ext(name) == ".json" {
-				limit = min(limit, 1<<20)
-			}
-			f, err := os.OpenFile(filepath.Join(d.upload, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+			seen[lower] = true
+			size, err := saveUpload(d.upload, name, p, remaining)
 			if err != nil {
 				return err
-			}
-			size, err := io.Copy(f, io.LimitReader(p, limit+1))
-			closeErr := f.Close()
-			if err != nil || closeErr != nil || size <= 0 || size > limit {
-				return errors.New("Check the files. Limit 128 MiB total and 1 MiB per JSON file.")
 			}
 			remaining -= size
 			d.files = append(d.files, name)
@@ -75,30 +70,36 @@ func (d *change) read(r *http.Request) error {
 		}
 		limit := 128
 		if key == "name" {
-			limit = 160 // Config filenames use the same limit as file uploads.
+			limit = packs.MaxFilename
 		}
 		v, err := io.ReadAll(io.LimitReader(p, int64(limit+1)))
-		if err != nil || len(v) == 0 || len(v) > limit || params["filename"] != "" || fields[key] {
+		if err != nil || len(v) == 0 || len(v) > limit || params["filename"] != "" || seen[key] {
 			return errors.New("Invalid deployment fields.")
 		}
-		fields[key] = true
-		switch key {
-		case "mode":
-			d.mode = string(v)
-		case "action":
-			d.action = string(v)
-		case "revision":
-			d.revision = string(v)
-		case "mod":
-			mod = string(v)
-		case "enabled":
-			enabled = string(v)
-		case "name":
-			d.config = string(v)
-		default:
+		if fields[key] == nil {
 			return errors.New("Unknown deployment field.")
 		}
+		seen[key] = true
+		*fields[key] = string(v)
 	}
+	return d.validate(mod, enabled)
+}
+
+func saveUpload(dir, name string, src io.Reader, remaining int64) (int64, error) {
+	limit := min(remaining, packs.FileLimit(name))
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
+	if err != nil {
+		return 0, err
+	}
+	size, err := io.Copy(f, io.LimitReader(src, limit+1))
+	closeErr := f.Close()
+	if err != nil || closeErr != nil || size == 0 || size > limit {
+		return 0, errors.New("Check the files. Limit 128 MiB total and 1 MiB per JSON file.")
+	}
+	return size, nil
+}
+
+func (d *change) validate(mod, enabled string) error {
 	if (d.action == "stage" || d.action == "init") != (len(d.files) > 0) {
 		return errors.New("Choose files to stage.")
 	}
@@ -110,7 +111,7 @@ func (d *change) read(r *http.Request) error {
 	} else if mod != "" || enabled != "" {
 		return errors.New("Unexpected mod fields.")
 	}
-	if (d.action == "config") != (d.config != "") || d.config != "" && (!packs.ValidUpload(d.config) || !strings.HasSuffix(d.config, ".json")) {
+	if (d.action == "config") != (d.config != "") || d.config != "" && !packs.ValidConfigName(d.config) {
 		return errors.New("Choose a valid config filename.")
 	}
 	return nil
@@ -179,16 +180,14 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 		fail(503, err)
 		return
 	}
-	if r.Method == http.MethodPost {
-		if d.revision != index.Revision {
-			fail(409, errors.New("The package changed. Refresh before trying again."))
+	if r.Method == http.MethodPost && d.revision != index.Revision {
+		fail(409, errors.New("The package changed. Refresh before trying again."))
+		return
+	}
+	if d.action != "" && d.action != "config" {
+		if err := h.updateRelease(dir, &index, d, actor); err != nil {
+			fail(409, err)
 			return
-		}
-		if d.action != "config" {
-			if err = h.updateRelease(dir, &index, d, actor); err != nil {
-				fail(409, err)
-				return
-			}
 		}
 	}
 	view, err := h.overview(d.mode, dir, index)
@@ -224,30 +223,30 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 	selected := idx.selected()
 	entry := Audit{At: time.Now().UnixMilli(), Actor: actor, Action: d.action, Targets: []string{}, Files: d.files}
 	switch d.action {
-	case "init", "stage", "toggle":
+	case "init":
+		// Publish the first release and index together. A failed import
+		// must leave legacy servers free to start with their current files.
+		if _, err := os.Lstat(destination); !os.IsNotExist(err) {
+			return errors.New("Check the existing gamemode directory before importing.")
+		}
+		seed, err := os.MkdirTemp(h.config.PackRoot, ".seed-")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(seed)
+		dir = filepath.Join(seed, "mode")
+		if err := os.Mkdir(filepath.Join(seed, "Mods"), 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(seed, "Mods", "enabled.json"), []byte("[]"), 0600); err != nil {
+			return err
+		}
+		if entry.Release, err = publish(dir, seed, d); err != nil {
+			return err
+		}
+	case "stage", "toggle":
 		base := releaseDir(dir, selected)
-		if d.action == "init" {
-			// Publish the first release and index together. A failed import
-			// must leave legacy servers free to start with their current files.
-			if _, err := os.Lstat(destination); !os.IsNotExist(err) {
-				return errors.New("Check the existing gamemode directory before importing.")
-			}
-			var err error
-			base, err = os.MkdirTemp(h.config.PackRoot, ".seed-")
-			if err != nil {
-				return err
-			}
-			defer os.RemoveAll(base)
-			dir = filepath.Join(base, "mode")
-			for _, sub := range []string{"Mods", "ModConfigs"} {
-				if err := os.Mkdir(filepath.Join(base, sub), 0700); err != nil {
-					return err
-				}
-			}
-			if err := os.WriteFile(filepath.Join(base, "Mods", "enabled.json"), []byte("[]"), 0600); err != nil {
-				return err
-			}
-		} else if err := packs.Verify(base, selected); err != nil {
+		if err := packs.Verify(base, selected); err != nil {
 			return err
 		}
 		if idx.Staged != "" {
@@ -264,23 +263,12 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		if err != nil {
 			return err
 		}
-		entry.Release = id
-		if d.action == "init" {
-			idx.Active = id
-			entry.Targets = h.modeServers(d.mode)
-			if len(entry.Targets) == 0 {
-				return errors.New("No servers for this gamemode.")
-			}
-			entry.Result = "assigned"
-		} else {
-			if id == selected {
-				return errors.New("The uploaded files are already in this package.")
-			}
-			idx.Staged = id
-			if id == idx.Active {
-				idx.Staged = ""
-			}
-			entry.Result = "staged"
+		if id == selected {
+			return errors.New("The uploaded files are already in this package.")
+		}
+		entry.Release, entry.Result, idx.Staged = id, "staged", id
+		if id == idx.Active {
+			idx.Staged = ""
 		}
 	case "discard":
 		if idx.Staged == "" {
@@ -298,11 +286,17 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		if entry.Files, err = changes(dir, previous, selected); err != nil {
 			return err
 		}
-		entry.Targets = h.modeServers(d.mode)
-		idx.Active, idx.Staged = selected, ""
-		entry.Release, entry.Result = selected, "assigned"
+		entry.Release = selected
 	default:
 		return errors.New("Unsupported deployment action.")
+	}
+	if d.action == "init" || d.action == "apply" {
+		entry.Targets = h.modeServers(d.mode)
+		if d.action == "init" && len(entry.Targets) == 0 {
+			return errors.New("No servers for this gamemode.")
+		}
+		idx.Active, idx.Staged = entry.Release, ""
+		entry.Result = "assigned"
 	}
 	// Serialize pack changes with each server's own start/stop/generate gate.
 	// The controller already serializes release writes. A game that is
@@ -315,25 +309,11 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 			return errors.New("Wait for this gamemode's servers to finish changing state.")
 		}
 	}
-	idx.Revision = rand.Text()
-	idx.History = append([]Audit{entry}, idx.History[:min(49, len(idx.History))]...)
-	data, err := json.Marshal(idx)
-	if err != nil {
-		return err
-	}
-	if previous != idx.Active {
-		if err = linkDefault(dir, idx.Active); err != nil {
-			return err
-		}
-	}
-	if err = replaceFile(filepath.Join(dir, "index.json"), data); err != nil {
-		if previous != "" && previous != idx.Active {
-			return errors.Join(err, linkDefault(dir, previous))
-		}
+	if err := idx.save(dir, previous, entry); err != nil {
 		return err
 	}
 	if d.action == "init" {
-		if err = os.Rename(dir, destination); err != nil {
+		if err := os.Rename(dir, destination); err != nil {
 			return err
 		}
 	}

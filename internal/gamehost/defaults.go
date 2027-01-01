@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"resin/tavernkeep/internal/packs"
 )
 
 // These links are for operators. Game launches always resolve the index
@@ -32,7 +34,7 @@ func linkDefault(dir, release string) error {
 		if got == target {
 			return nil
 		}
-		if filepath.Dir(got) != "releases" || !validRelease.MatchString(filepath.Base(got)) {
+		if filepath.Dir(got) != "releases" || !packs.ValidID(filepath.Base(got)) {
 			return errors.New("unexpected default pack link")
 		}
 	} else if !os.IsNotExist(err) {

@@ -102,6 +102,41 @@ func form(t *testing.T, action, revision string, files map[string][]byte, fields
 	return m.FormDataContentType(), buf
 }
 
+func TestDeploymentUpload(t *testing.T) {
+	long := "Tool_" + strings.Repeat("X", 150) + ".json"
+	full := bytes.Repeat([]byte(" "), 1<<20)
+	copy(full, "{}")
+	for _, tc := range []struct {
+		action string
+		fields map[string]string
+		files  map[string][]byte
+		valid  bool
+	}{
+		{"stage", nil, map[string][]byte{long: full}, true},
+		{"config", map[string]string{"name": long}, nil, true},
+		{"config", map[string]string{"name": "X" + long}, nil, false},
+		{"stage", nil, map[string][]byte{"X" + long: full}, false},
+		{"stage", nil, map[string][]byte{"Tool.tmod": {1}, "tool.tmod": {2}}, false},
+		{"stage", nil, map[string][]byte{"Tool.tmod": nil}, false},
+		{"stage", nil, nil, false},
+		{"apply", nil, map[string][]byte{"Tool.tmod": {1}}, false},
+		{"apply", map[string]string{"mode": "duels"}, nil, false},
+		{"apply", map[string]string{"enabled": "false"}, nil, false},
+		{"discard", map[string]string{"mod": ""}, nil, false},
+	} {
+		content, body := form(t, tc.action, "rev", tc.files, tc.fields)
+		r := httptest.NewRequest("POST", "/deployments", body)
+		r.Header.Set("Content-Type", content)
+		d := change{upload: t.TempDir(), mode: "duels"}
+		if err := d.read(r); (err == nil) != tc.valid {
+			t.Errorf("%s fields %v, %d files: %v", tc.action, tc.fields, len(tc.files), err)
+		}
+		if tc.valid && (d.mode != "adventure" || d.revision != "rev" || d.action != tc.action) {
+			t.Fatalf("unexpected form: %+v", d)
+		}
+	}
+}
+
 func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
 	t.Helper()
 	root := t.TempDir()

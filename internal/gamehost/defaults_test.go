@@ -66,6 +66,16 @@ func TestServersUseTheirGamemodePack(t *testing.T) {
 	h.servers["adventure-2"].pending = true
 	send(409, "apply", nil, nil)
 	h.servers["adventure-2"].pending = false
+	unchanged, err := loadIndex(dir)
+	if err != nil || unchanged.Active != base || unchanged.Staged != next ||
+		unchanged.Revision != view.Revision || len(unchanged.History) != len(view.History) {
+		t.Fatalf("failed apply changed the index: %+v, %v", unchanged, err)
+	}
+	if runtime.GOOS == "linux" {
+		if got, err := filepath.EvalSymlinks(filepath.Join(dir, ".current")); err != nil || got != releaseDir(dir, base) {
+			t.Fatalf("failed apply moved the default link: %s, %v", got, err)
+		}
+	}
 	send(200, "apply", nil, nil)
 	check(next)
 	if !slices.Equal(view.History[0].Targets, []string{"adventure-1", "adventure-2"}) {

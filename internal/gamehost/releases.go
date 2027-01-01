@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -73,7 +72,6 @@ func (idx *releaseIndex) selected() string {
 	return idx.Active
 }
 
-var validRelease = regexp.MustCompile("^[a-f0-9]{64}$")
 var errUnseeded = errors.New("Import this gamemode's initial files with deploy.py before deploying.")
 
 func loadIndex(dir string) (releaseIndex, error) {
@@ -85,11 +83,34 @@ func loadIndex(dir string) (releaseIndex, error) {
 	if err != nil {
 		return index, err
 	}
-	if err = json.Unmarshal(data, &index); err != nil || !validRelease.MatchString(index.Active) ||
-		index.Staged != "" && !validRelease.MatchString(index.Staged) || index.Revision == "" {
+	if err = json.Unmarshal(data, &index); err != nil || !packs.ValidID(index.Active) ||
+		index.Staged != "" && !packs.ValidID(index.Staged) || index.Revision == "" {
 		return index, errors.New("invalid package index")
 	}
 	return index, nil
+}
+
+// Switch the operator links and the launch index together. Restore the
+// previous links if the index cannot be replaced.
+func (idx *releaseIndex) save(dir, previous string, entry Audit) error {
+	idx.Revision = rand.Text()
+	idx.History = append([]Audit{entry}, idx.History[:min(49, len(idx.History))]...)
+	data, err := json.Marshal(idx)
+	if err != nil {
+		return err
+	}
+	if previous != idx.Active {
+		if err = linkDefault(dir, idx.Active); err != nil {
+			return err
+		}
+	}
+	if err = replaceFile(filepath.Join(dir, "index.json"), data); err != nil {
+		if previous != "" && previous != idx.Active {
+			return errors.Join(err, linkDefault(dir, previous))
+		}
+		return err
+	}
+	return nil
 }
 
 func releaseDir(dir, id string) string { return filepath.Join(dir, "releases", id) }
@@ -169,7 +190,7 @@ func installedID(save string) string {
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 66))
-	if err == nil && validRelease.MatchString(strings.TrimSpace(string(b))) {
+	if err == nil && packs.ValidID(strings.TrimSpace(string(b))) {
 		return strings.TrimSpace(string(b))
 	}
 	return ""
@@ -177,7 +198,7 @@ func installedID(save string) string {
 
 func manifest(dir, id string) (packs.Manifest, error) {
 	var m packs.Manifest
-	if !validRelease.MatchString(id) {
+	if !packs.ValidID(id) {
 		return m, errors.New("invalid package ID")
 	}
 	b, err := os.ReadFile(releaseDir(dir, id) + ".json")
@@ -266,7 +287,7 @@ func (h *Host) prune(mode, dir string, idx releaseIndex) {
 	}
 	entries, err := os.ReadDir(filepath.Join(dir, "releases"))
 	for _, e := range entries {
-		if keep[e.Name()] || !e.IsDir() || !validRelease.MatchString(e.Name()) {
+		if keep[e.Name()] || !e.IsDir() || !packs.ValidID(e.Name()) {
 			continue
 		}
 		// Rename first. A half-deleted pack must never look like a complete one.
@@ -293,25 +314,11 @@ func publish(dir, base string, d change) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !validRelease.MatchString(m.ID) {
+	if !packs.ValidID(m.ID) {
 		return "", errors.New("invalid package hash")
 	}
-	for _, mode := range modes {
-		present := slices.ContainsFunc(m.Mods, func(mod packs.Mod) bool { return mod.Name == mode.RequiredMod })
-		if mode.Name == d.mode && !present {
-			return "", fmt.Errorf("missing required mod %s", mode.RequiredMod)
-		}
-		if mode.Name != d.mode && present {
-			return "", fmt.Errorf("%s belongs to a different gamemode", mode.RequiredMod)
-		}
-	}
-	if d.mode == "adventure" {
-		if !slices.ContainsFunc(m.Mods, func(mod packs.Mod) bool { return mod.Name == "AtlasGen" }) {
-			return "", errors.New("missing required mod AtlasGen")
-		}
-		if _, _, err = worldgen.AtlasSize(pending); err != nil {
-			return "", err
-		}
+	if err := validateMode(d.mode, m.Mods, pending); err != nil {
+		return "", err
 	}
 	dst := releaseDir(dir, m.ID)
 	if _, err = os.Lstat(dst); errors.Is(err, os.ErrNotExist) {
@@ -329,4 +336,28 @@ func publish(dir, base string, d change) (string, error) {
 		return "", err
 	}
 	return m.ID, nil
+}
+
+// Only enabled mods can satisfy a gamemode requirement.
+func validateMode(name string, mods []packs.Mod, dir string) error {
+	enabled := func(name string) bool {
+		return slices.ContainsFunc(mods, func(m packs.Mod) bool { return m.Name == name })
+	}
+	for _, mode := range modes {
+		present := enabled(mode.RequiredMod)
+		if mode.Name == name && !present {
+			return fmt.Errorf("missing required mod %s", mode.RequiredMod)
+		}
+		if mode.Name != name && present {
+			return fmt.Errorf("%s belongs to a different gamemode", mode.RequiredMod)
+		}
+	}
+	if name != "adventure" {
+		return nil
+	}
+	if !enabled("AtlasGen") {
+		return errors.New("missing required mod AtlasGen")
+	}
+	_, _, err := worldgen.AtlasSize(dir)
+	return err
 }

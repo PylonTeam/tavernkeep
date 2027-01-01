@@ -255,6 +255,43 @@ func TestRestoreLegacyEnabledList(t *testing.T) {
 	}
 }
 
+func TestStageOverlay(t *testing.T) {
+	base := baseSave(t)
+	list := []byte("[ \"Pylon\" ]\n")
+	put(t, base, enabled, list)
+	const name = "Pylon_Server.json"
+	put(t, base, "ModConfigs/"+name, []byte("{}"))
+	for key, data := range map[string][]byte{
+		"pylon.tmod":          fixture("pylon", "1.0"),
+		"Pylon_server.json":   []byte("{}"),
+		"Unknown_Server.json": []byte("{}"),
+	} {
+		upload := t.TempDir()
+		put(t, upload, key, data)
+		if _, err := Stage(base, upload, t.TempDir(), Edit{}); err == nil {
+			t.Errorf("accepted %s", key)
+		}
+	}
+
+	upload, dest := t.TempDir(), t.TempDir()
+	raw := []byte("\xef\xbb\xbf{ \"value\": 9007199254740993 }\n")
+	put(t, upload, name, raw)
+	m, err := Stage(base, upload, dest, Edit{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Existing release IDs include the exact list, config bytes and sorted paths.
+	if m.ID != "af1b0b3edb934d50869e6d5750540f795ecff0dbb6a857b38127f1e05c93a8a2" {
+		t.Fatalf("release ID changed: %s", m.ID)
+	}
+
+	checkFile(t, dest, enabled, list)
+	checkFile(t, dest, "ModConfigs/"+name, raw)
+	if again, err := Stage(dest, "", t.TempDir(), Edit{}); err != nil || !reflect.DeepEqual(again, m) {
+		t.Fatalf("rebuilding the same files changed the manifest: %v, %v", again, err)
+	}
+}
+
 func TestRejectInvalidUploads(t *testing.T) {
 	for _, key := range []string{"", "enabled.json", "Pylon.dll", "Pylon.json", ".x.tmod", "../x.tmod", "a/b.tmod", "A\\b.tmod", "x.tmod.json", "x+.tmod", "foo.tmod\x00"} {
 		if ValidUpload(key) {

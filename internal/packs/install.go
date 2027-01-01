@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 
@@ -83,8 +82,6 @@ type change struct {
 	before, after slotFile
 }
 
-var releaseID = regexp.MustCompile(`^[a-f0-9]{64}$`)
-
 // Never read through a game-owned link. Only recognize an earlier install
 // pointing at the same filename in the same mode's controller-owned store.
 func installedLinks(root *os.Root, releases string) (map[string]string, error) {
@@ -100,7 +97,7 @@ func installedLinks(root *os.Root, releases string) (map[string]string, error) {
 		path := "Mods/" + entry.Name()
 		target, err := root.Readlink(path)
 		dir := filepath.Dir(filepath.Dir(target))
-		if err != nil || !ValidUpload(entry.Name()) || !releaseID.MatchString(filepath.Base(dir)) ||
+		if err != nil || !ValidUpload(entry.Name()) || !ValidID(filepath.Base(dir)) ||
 			filepath.Dir(dir) != releases || target != filepath.Join(dir, path) {
 			return nil, fmt.Errorf("unsafe installed mod link %s", path)
 		}
