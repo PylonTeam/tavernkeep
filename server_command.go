@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"regexp"
 	"sync"
 	"time"
 
@@ -39,6 +40,9 @@ type commandReply struct {
 	Error string          `json:"error"`
 }
 
+// ErkySSC fingerprints the current connection and character with 16 bytes.
+var playerConnection = regexp.MustCompile(`^[0-9A-F]{32}$`)
+
 func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth) {
 	byID := make(map[string]*serverCommands)
 	for _, s := range communityServers {
@@ -63,8 +67,20 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 			return
 		}
 		var write bool
+		target := id
 		switch action {
 		case "game.read", "inventory.read":
+		case "player.admin.grant", "player.admin.revoke":
+			var steamID, connection string
+			if !decodeChange(string(payload), map[string]any{"steamId": &steamID, "connection": &connection}) ||
+				!validPlayerID(steamID) || !playerConnection.MatchString(connection) {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			// Keep the affected player and server in the audit history, never
+			// the connection fingerprint or other request contents.
+			target = id + "/" + steamID
+			write = true
 		case "game.control", "inventory.edit", "message.send":
 			if action == "game.control" {
 				var command struct{ Event string }
@@ -80,7 +96,7 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 		}
 		result := ch.submit(c, &serverCommand{ID: rand.Text(), Action: action, Payload: payload})
 		if write {
-			auth.auditResult(c, id, action, result)
+			auth.auditResult(c, target, action, result)
 		}
 	})
 

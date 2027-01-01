@@ -88,6 +88,23 @@ func TestServerCommandBridge(t *testing.T) {
 		check(send("adventure-1", "message.send", "{}", origin, f.admin), 403)
 	}
 	check(send("adventure-1", "console", "{}", webOrigin, f.admin), 400)
+	const adminPlayer = `{"steamId":"76561198000000001","connection":"0123456789ABCDEF0123456789ABCDEF"}`
+	for _, action := range []string{"player.admin.grant", "player.admin.revoke"} {
+		check(send("adventure-1", action, adminPlayer, webOrigin, player), 403)
+		check(send("adventure-1", action, adminPlayer, "https://example.net", f.admin), 403)
+		for _, invalid := range []string{
+			`{}`, `{"steamId":"76561198000000001"}`,
+			strings.Replace(adminPlayer, "76561198000000001", "Aster", 1),
+			strings.Replace(adminPlayer, "0123456789", "123", 1),
+			strings.Replace(adminPlayer, "}", `,"auto":true}`, 1),
+			strings.Replace(adminPlayer, "}", `,"steamId":"76561198000000002"}`, 1),
+		} {
+			check(send("adventure-1", action, invalid, webOrigin, f.admin), 400)
+		}
+	}
+	for _, action := range []string{"player.admin.toggle", "player.admin.auto", "player.kick", "player.ban", "player.freeze"} {
+		check(send("adventure-1", action, adminPlayer, webOrigin, f.admin), 400)
+	}
 	check(send("adventure-1", "game.control", `{"event":"duels"}`, webOrigin, f.admin), 400)
 	check(send("adventure-1", "game.control", `{"event":"adventure"}`, webOrigin, f.admin), 400)
 	check(send("7777", "game.read", "{}", webOrigin, f.admin), 400)
@@ -120,6 +137,25 @@ func TestServerCommandBridge(t *testing.T) {
 	id := poll("game.control", control, publicGameHost)
 	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+id+`","data":{}}`), 204)
 	check(<-game, 200)
+
+	for _, action := range []string{"player.admin.grant", "player.admin.revoke"} {
+		change := request(action, adminPlayer)
+		commandID := poll(action, adminPlayer, publicGameHost)
+		reply := `{"id":"` + commandID + `","data":{"admin":{"auto":false,"world":true}}}`
+		want := 200
+		if action == "player.admin.revoke" {
+			reply = `{"id":"` + commandID + `","error":"Player disconnected."}`
+			want = 409
+		}
+		check(worker("/result", "7777", testLogKey, publicGameHost, reply), 204)
+		check(<-change, want)
+	}
+	var changes string
+	if err := f.db.QueryRow(`SELECT group_concat(action || '=' || result, ',' ORDER BY id)
+		FROM admin_events WHERE actor=? AND target='adventure-1/76561198000000001'`, webAdminID).Scan(&changes); err != nil ||
+		changes != "player.admin.grant=accepted,player.admin.revoke=failed" {
+		t.Fatal("missing world admin audit", changes, err)
+	}
 
 	const slot = `{"slot":4}`
 	browser := request("inventory.edit", slot)

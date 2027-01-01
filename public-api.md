@@ -77,7 +77,8 @@ before deciding whether to repeat the operation.
 |---|---|
 | `game.read` | Empty object. Returns the active mode, stage, clock, enabled actions and settings. |
 | `game.control` | Current event, stage, revision and control, plus an integer value or previous setting where needed. PylonMatch validates against the active game. |
-| `inventory.read` | Optional SteamID64 string. Returns verified online players and the selected player's 58 carried slots. |
+| `inventory.read` | Optional SteamID64 string. Returns verified online players and the selected player's 58 carried slots. Updated servers include a connection fingerprint, separate `admin.world` and `admin.auto` flags, team, life, session duration in seconds, `heldItem` and `heldItemType` (0 for an empty hand) for each player. |
+| `player.admin.grant`, `player.admin.revoke` | Exactly `steamId` (SteamID64 string) and `connection` (the 32 uppercase hex characters from that player's row). Set or remove a grant in the current world only. ErkySSC checks the connection and character again and protects auto admins. Audit targets include both server and player. |
 | `inventory.edit` | SteamID64, connection identifier, slot, expected item and replacement type, stack and prefix. ErkySSC verifies the current item before syncing and saving. |
 | `message.send` | One line of plain text in `text`, up to 220 characters. Square brackets are reserved for game markup. The website sends one request per selected online server. |
 
