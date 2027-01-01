@@ -46,6 +46,7 @@ func TestPlayerActivity(t *testing.T) {
 	send("7791", "", join, 401)
 	send("7791", "unknown", join, 401)
 	send("9999", testLogKey, join, 404)
+	send("07791", testLogKey, join, 404)
 	send("7791&port=7777", testLogKey, join, 400)
 	for _, change := range []func(*playerEvent){
 		func(e *playerEvent) { e.Action = "spawned" },

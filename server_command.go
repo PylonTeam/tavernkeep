@@ -8,9 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"strconv"
 	"sync"
 	"time"
+
+	"resin/tavernkeep/internal/gamehost"
 
 	"github.com/gin-gonic/gin"
 )
@@ -40,15 +41,13 @@ type commandReply struct {
 }
 
 func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth) {
-	byPort := make(map[string]*serverCommands)
 	byID := make(map[string]*serverCommands)
 	for _, s := range communityServers {
-		mode := s.Mode
-		if mode == "adventure" {
-			mode = "pvpa"
+		mode, ok := gamehost.LookupMode(s.Mode)
+		if !ok {
+			continue
 		}
-		ch := &serverCommands{mode: mode, inbox: make(chan *serverCommand), pending: make(map[string]chan commandReply)}
-		byPort[strconv.Itoa(s.Port)], byID[s.ID] = ch, ch
+		byID[s.ID] = &serverCommands{mode: mode.MatchKey, inbox: make(chan *serverCommand), pending: make(map[string]chan commandReply)}
 	}
 	admin.POST("/command", func(c *gin.Context) {
 		req := c.Request
@@ -87,7 +86,7 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 		// Only the community host runs these servers. A third-party official
 		// key alone must not receive inventory or game commands.
 		ip := c.ClientIP()
-		ch := byPort[c.Query("port")]
+		ch := byID[serverIDByPort[c.Query("port")]]
 		if ch == nil || (ip != publicGameHost && ip != publicGameHostV6 && !net.ParseIP(ip).IsLoopback()) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
@@ -100,9 +99,10 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 			return
 		}
 		ch.owner, ch.lastPoll = key, time.Now()
+		c.Set("commands", ch)
 	})
 	worker.POST("", func(c *gin.Context) {
-		ch := byPort[c.Query("port")]
+		ch := c.MustGet("commands").(*serverCommands)
 		select {
 		case <-c.Request.Context().Done():
 		case <-time.After(5 * time.Second):
@@ -119,7 +119,7 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		ch := byPort[c.Query("port")]
+		ch := c.MustGet("commands").(*serverCommands)
 		ch.mu.Lock()
 		defer ch.mu.Unlock()
 		reply := ch.pending[result.ID]

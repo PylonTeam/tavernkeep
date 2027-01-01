@@ -56,13 +56,11 @@ func newLiveFeed() liveFeed {
 	return f
 }
 
-// The game server that sends, named by its port.
+// Live uploads have always accepted numeric ports with leading zeroes.
 func (f liveFeed) sender(c *gin.Context) *liveServer {
 	port, _ := strconv.Atoi(c.Query("port"))
-	for _, s := range communityServers {
-		if s.Port == port {
-			return f[s.ID]
-		}
+	if s := f[serverIDByPort[strconv.Itoa(port)]]; s != nil {
+		return s
 	}
 	c.AbortWithStatus(http.StatusNotFound)
 	return nil

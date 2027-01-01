@@ -40,13 +40,11 @@ type serverLog struct {
 
 func registerServerLogs(r *gin.Engine, auth *webAuth) {
 	byID := make(map[string]*serverLog)
-	byPort := make(map[string]*serverLog)
 	for _, s := range communityServers {
-		log := new(serverLog)
-		byID[s.ID], byPort[strconv.Itoa(s.Port)] = log, log
+		byID[s.ID] = new(serverLog)
 	}
 	// The map and chat stream is public. Log bytes never enter its state.
-	r.PUT("/live/v1/log", officialAuthHandler, putServerLog(byPort))
+	r.PUT("/live/v1/log", officialAuthHandler, putServerLog(byID))
 	logs := r.Group("/admin/server-log", privateHeaders, func(c *gin.Context) {
 		c.Header("Referrer-Policy", "no-referrer")
 	}, auth.requireAdmin)
@@ -56,7 +54,7 @@ func registerServerLogs(r *gin.Engine, auth *webAuth) {
 
 var logRunID = regexp.MustCompile("^[0-9a-f]{32}$")
 
-func putServerLog(byPort map[string]*serverLog) gin.HandlerFunc {
+func putServerLog(byID map[string]*serverLog) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		q, err := url.ParseQuery(c.Request.URL.RawQuery)
 		run, tail := q.Get("run"), q.Has("tail")
@@ -68,7 +66,7 @@ func putServerLog(byPort map[string]*serverLog) gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		log := byPort[q.Get("port")]
+		log := byID[serverIDByPort[q.Get("port")]]
 		if log == nil {
 			c.AbortWithStatus(http.StatusNotFound)
 			return

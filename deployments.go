@@ -92,7 +92,7 @@ func registerDeployments(admin *gin.RouterGroup, auth *webAuth, host hostClient,
 			}
 			mode = ""
 			body = http.MaxBytesReader(c.Writer, c.Request.Body, gamehost.UploadLimit)
-		} else if mode != "adventure" && mode != "arenas" && mode != "duels" {
+		} else if _, ok := gamehost.LookupMode(mode); !ok {
 			c.JSON(400, gin.H{"error": "Invalid gamemode."})
 			return
 		}

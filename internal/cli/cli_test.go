@@ -104,6 +104,15 @@ func TestWebsiteProbePaths(t *testing.T) {
 
 func TestConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "host.json")
+	// Operator configs may use custom IDs and ports outside the public list.
+	data := `{"servers":[{"id":"sandbox-12","port":65535},{"id":"adventure-1","port":1}]}`
+	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := servers(path)
+	if err != nil || len(got) != 2 || got[0] != (server{"adventure-1", 1}) || got[1] != (server{"sandbox-12", 65535}) {
+		t.Fatalf("custom configuration: %+v, %v", got, err)
+	}
 	for _, rows := range []string{``, `{"id":"-x","port":1}`, `{"id":"a","port":65536}`, `{"id":"a","port":1},{"id":"a","port":2}`, `{"id":"a","port":1},{"id":"b","port":1}`} {
 		if err := os.WriteFile(path, []byte(`{"servers":[`+rows+`]}`), 0600); err != nil {
 			t.Fatal(err)

@@ -65,7 +65,7 @@ func servers(path string) ([]server, error) {
 	}
 	ids, ports := map[string]bool{}, map[int]bool{}
 	for _, s := range cfg.Servers {
-		if !serverID.MatchString(s.ID) || s.Port < 1 || s.Port > 65535 || ids[s.ID] || ports[s.Port] {
+		if !gamehost.ValidServer(s.ID, s.Port) || ids[s.ID] || ports[s.Port] {
 			return nil, errors.New("invalid or duplicate server ID or port in host configuration")
 		}
 		ids[s.ID], ports[s.Port] = true, true

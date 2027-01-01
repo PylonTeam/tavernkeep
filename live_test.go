@@ -168,6 +168,10 @@ func TestLiveWorldKeepsUp(t *testing.T) {
 
 func TestLiveUploadsAreChecked(t *testing.T) {
 	live := newLiveTest(t)
+	live.expect(204, "PUT", "/live/v1/world?port=07777", gzipTiles("aabb"))
+	if live.world() != "aabb" {
+		t.Fatal("numeric port did not resolve to adventure-1")
+	}
 	live.expect(409, "PUT", "/live/v1?port=7791", `{"state":{},"tiles":[]}`) // No world yet.
 	live.expect(404, "PUT", "/live/v1?port=1", `{}`)
 	live.expect(404, "PUT", "/live/v1/world", "")

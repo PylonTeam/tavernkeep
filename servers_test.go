@@ -23,6 +23,62 @@ func serverTestRouter(b *serverBrowser) *gin.Engine {
 	return r
 }
 
+func TestCommunityServerDefinitions(t *testing.T) {
+	// Pylon displays these in this order. Adventure 4 is on the lowest port.
+	want := [...]communityServer{
+		{"adventure-1", "Adventure", "adventure", 7777},
+		{"adventure-2", "Adventure 2", "adventure", 7778},
+		{"adventure-3", "Adventure 3", "adventure", 7779},
+		{"adventure-4", "Adventure 4", "adventure", 7776},
+		{"arenas-1", "Arenas", "arenas", 7780},
+		{"arenas-2", "Arenas 2", "arenas", 7781},
+		{"duels-1", "Duels", "duels", 7791},
+		{"duels-2", "Duels 2", "duels", 7792},
+	}
+	if communityServers != want {
+		t.Fatalf("unexpected community servers: %+v", communityServers)
+	}
+	logs := newServerLogFixture(t)
+	browser := &serverBrowser{expires: time.Now().Add(time.Hour)}
+	for _, s := range want {
+		logs.put(t, s.Port, testLogRun, 0, s.ID+"\n")
+		browser.rows = append(browser.rows, serverRow{communityServer: s})
+	}
+	r := serverTestRouter(browser)
+	for _, s := range want {
+		// Uploaded logs are addressed by port, downloads and status by ID.
+		logs.read(t, s.ID, "", s.ID+"\n", true)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/servers/v1?id="+s.ID, nil))
+		var got communityServer
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got != s {
+			t.Errorf("server %s: %d %s", s.ID, w.Code, w.Body)
+		}
+	}
+}
+
+func TestServerModeVerification(t *testing.T) {
+	for _, tc := range []struct{ mode, mod string }{
+		{"adventure", "PvPAdventure"}, {"arenas", "PvPArenas"}, {"duels", "Duels"},
+	} {
+		details := &serverDetails{Match: &serverMatch{StageID: "playing"}}
+		probe := func() serverRow {
+			return checkedServer(communityServer{Mode: tc.mode}, serverRow{}, serverProbeResult{State: "online", Details: details}, time.Now())
+		}
+		if row := probe(); row.ModeVerified != nil || row.Match != nil {
+			t.Errorf("%s verified without a mod list", tc.mode)
+		}
+		details.Mods = []serverMod{{Name: "Pylon"}}
+		if row := probe(); row.ModeVerified == nil || *row.ModeVerified || row.Match != nil {
+			t.Errorf("%s exposed a match without %s", tc.mode, tc.mod)
+		}
+		details.Mods = append(details.Mods, serverMod{Name: tc.mod})
+		if row := probe(); row.ModeVerified == nil || !*row.ModeVerified || row.Match != details.Match {
+			t.Errorf("%s failed verification with %s", tc.mode, tc.mod)
+		}
+	}
+}
+
 func TestServersEndToEnd(t *testing.T) {
 	// A real local game socket supplies Pylon's status frames. The HTTP
 	// clients see one snapshot and cannot provide a dial target or Steam ID.

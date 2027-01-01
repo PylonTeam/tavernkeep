@@ -118,7 +118,7 @@ func New(config Config) (*Host, error) {
 			return nil, fmt.Errorf("missing generator for %q", cfg.ID)
 		}
 		s.host = h
-		if gameMode(cfg.ID) == "adventure" {
+		if ServerMode(cfg.ID) == "adventure" {
 			list, err := worlds(s.config.WorldDir)
 			if err == nil {
 				h.adventureFloor = max(h.adventureFloor, worldFloor(list))
@@ -131,7 +131,7 @@ func New(config Config) (*Host, error) {
 }
 
 func configuredInstance(cfg Server) (*instance, error) {
-	if !filepath.IsAbs(cfg.WorldDir) || !validID.MatchString(cfg.ID) || cfg.Port < 1 || cfg.Port > 65535 {
+	if !filepath.IsAbs(cfg.WorldDir) || !ValidServer(cfg.ID, cfg.Port) {
 		return nil, fmt.Errorf("invalid server, port or world directory for %q", cfg.ID)
 	}
 	if !filepath.IsAbs(cfg.Launch.Executable) || !filepath.IsAbs(cfg.Launch.Dir) {
@@ -237,7 +237,7 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	var atlas *Dimensions
 	var packProblem error
 	var floor int
-	adventure := gameMode(s.config.ID) == "adventure"
+	adventure := ServerMode(s.config.ID) == "adventure"
 	if adventure {
 		floor = max(h.adventureFloor, worldFloor(list))
 	}
@@ -371,7 +371,7 @@ func (s *instance) apply(r Request, list []World) error {
 		release()
 		return errors.New("Invalid world settings. Check the name, seed and options.")
 	}
-	if (gameMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
+	if (ServerMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
 		release()
 		return errors.New("The world size no longer matches the assigned package. Refresh and try again.")
 	}

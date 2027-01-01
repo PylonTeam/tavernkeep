@@ -7,13 +7,10 @@ import (
 	"log"
 	"math"
 	"os/exec"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
-
-var validID = regexp.MustCompile("^[a-z][a-z0-9-]{0,62}$")
 
 // The host never accepts unit names, arguments or executable paths from HTTP.
 const properties = "LoadState,ActiveState,Result,InvocationID,ActiveEnterTimestampMonotonic,CPUUsageNSec,MemoryCurrent,NRestarts,MemoryMax,TasksMax,LimitNOFILE"
@@ -30,7 +27,7 @@ type unitStatus struct {
 type unitLimits struct{ memory, tasks, files string }
 
 func systemd(parent context.Context, id, action string) (unitStatus, error) {
-	if !validID.MatchString(id) {
+	if !ValidServerID(id) {
 		return unitStatus{}, errors.New("invalid server ID")
 	}
 	args := []string{"--no-pager", "--no-ask-password"}

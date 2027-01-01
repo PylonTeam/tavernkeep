@@ -51,14 +51,14 @@ func (h *Host) LinkDefaults() {
 	if h.config.PackRoot == "" {
 		return
 	}
-	for _, mode := range []string{"adventure", "arenas", "duels"} {
-		dir := filepath.Join(h.config.PackRoot, mode)
+	for _, mode := range modes {
+		dir := filepath.Join(h.config.PackRoot, mode.Name)
 		idx, err := loadIndex(dir)
 		if err == nil {
 			err = linkDefault(dir, idx.Active)
 		}
 		if err != nil && !errors.Is(err, errUnseeded) {
-			log.Printf("%s: cannot expose default pack: %v", mode, err)
+			log.Printf("%s: cannot expose default pack: %v", mode.Name, err)
 		}
 	}
 }

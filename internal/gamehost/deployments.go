@@ -159,7 +159,7 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 	if actor == "" {
 		actor = "CLI"
 	}
-	if d.mode != "adventure" && d.mode != "arenas" && d.mode != "duels" {
+	if _, ok := LookupMode(d.mode); !ok {
 		fail(400, errors.New("Invalid gamemode."))
 		return
 	}
@@ -211,7 +211,7 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 func (h *Host) modeServers(mode string) []string {
 	ids := []string{}
 	for _, s := range h.config.Servers {
-		if gameMode(s.ID) == mode {
+		if ServerMode(s.ID) == mode {
 			ids = append(ids, s.ID)
 		}
 	}

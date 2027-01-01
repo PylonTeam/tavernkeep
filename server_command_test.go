@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -45,6 +44,7 @@ func TestServerCommandBridge(t *testing.T) {
 	}
 	check(send("adventure-1", "console", "{}", webOrigin, f.admin), 400)
 	check(send("adventure-1", "game.control", `{"event":"duels"}`, webOrigin, f.admin), 400)
+	check(send("adventure-1", "game.control", `{"event":"adventure"}`, webOrigin, f.admin), 400)
 	check(send("7777", "game.read", "{}", webOrigin, f.admin), 400)
 	check(send("adventure-1", "inventory.edit", "[]", webOrigin, f.admin), 400)
 	check(send("adventure-1", "message.send", strings.Repeat("x", 17000), webOrigin, f.admin), 400)
@@ -54,25 +54,33 @@ func TestServerCommandBridge(t *testing.T) {
 	check(worker("", "9999", testLogKey, publicGameHostV6, ""), 403)
 	check(worker("", "7777", testLogKey, "192.0.2.1", ""), 403)
 	check(worker("", "9999", testLogKey, publicGameHost, ""), 403)
+	check(worker("/result", "07777", testLogKey, publicGameHost, "{}"), 403)
 
-	request := func(action string) chan *httptest.ResponseRecorder {
+	request := func(action, payload string) chan *httptest.ResponseRecorder {
 		out := make(chan *httptest.ResponseRecorder, 1)
-		go func() { out <- send("adventure-1", action, `{"slot":4}`, webOrigin, f.admin) }()
+		go func() { out <- send("adventure-1", action, payload, webOrigin, f.admin) }()
 		return out
 	}
-	poll := func(action, ip string) string {
+	poll := func(action, payload, ip string) string {
 		w := worker("", "7777", testLogKey, ip, "")
 		check(w, 200)
 		var cmd serverCommand
-		if json.Unmarshal(w.Body.Bytes(), &cmd) != nil || cmd.ID == "" || cmd.Action != action || string(cmd.Payload) != `{"slot":4}` || cmd.Expires <= time.Now().UnixMilli() {
+		if json.Unmarshal(w.Body.Bytes(), &cmd) != nil || cmd.ID == "" || cmd.Action != action || string(cmd.Payload) != payload || cmd.Expires <= time.Now().UnixMilli() {
 			t.Fatal("bad command", w.Body.String())
 		}
 		return cmd.ID
 	}
-	browser := request("inventory.edit")
-	id := poll("inventory.edit", publicGameHost)
+	const control = `{"event":"pvpa"}`
+	game := request("game.control", control)
+	id := poll("game.control", control, publicGameHost)
+	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+id+`","data":{}}`), 204)
+	check(<-game, 200)
+
+	const slot = `{"slot":4}`
+	browser := request("inventory.edit", slot)
+	id = poll("inventory.edit", slot, publicGameHost)
 	// A simultaneous browser refresh must not cause the pending edit to be lost.
-	refresh := request("game.read")
+	refresh := request("game.read", slot)
 	reply := `{"id":"` + id + `","data":{"slots":[]}}`
 	check(worker("/result", "7777", "other-test-key", publicGameHost, reply), 403)
 	check(worker("/result", "7778", testLogKey, publicGameHost, reply), 409)
@@ -84,7 +92,7 @@ func TestServerCommandBridge(t *testing.T) {
 	if got.Body.String() != `{"slots":[]}` {
 		t.Fatal(got.Body.String())
 	}
-	id = poll("game.read", publicGameHostV6)
+	id = poll("game.read", slot, publicGameHostV6)
 	check(worker("/result", "7777", testLogKey, publicGameHostV6, `{"id":"`+id+`","error":"Game unavailable."}`), 204)
 	got = <-refresh
 	check(got, 409)
@@ -94,13 +102,12 @@ func TestServerCommandBridge(t *testing.T) {
 
 	// No worker: discard, and never apply the write when a new one connects.
 	check(send("adventure-1", "message.send", "{}", webOrigin, f.admin), 503)
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-	defer cancel()
-	req := httptest.NewRequestWithContext(ctx, "POST", apiOrigin+"/official/command?port=7777", nil)
-	req.RemoteAddr = publicGameHost + ":8123"
-	req.Header.Set("Authorization", "Bearer "+testLogKey)
-	if w := f.send(req, nil, ""); w.Body.Len() != 0 {
-		t.Fatal("expired command delivered")
+	// Let the worker complete its poll. A short request deadline can
+	// cancel the official key lookup before the worker reaches the inbox.
+	empty := worker("", "7777", testLogKey, publicGameHost, "")
+	check(empty, http.StatusNoContent)
+	if empty.Body.Len() != 0 {
+		t.Fatalf("expired command delivered: %s", empty.Body)
 	}
 	if err := os.WriteFile(f.idsFile, nil, 0600); err != nil {
 		t.Fatal(err)

@@ -6,8 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -34,10 +32,8 @@ func (p *populationHistory) receiveActivity(c *gin.Context) {
 		abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
 		return
 	}
-	index := slices.IndexFunc(communityServers[:], func(s communityServer) bool {
-		return strconv.Itoa(s.Port) == q.Get("port")
-	})
-	if index < 0 {
+	id, ok := serverIDByPort[q.Get("port")]
+	if !ok {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
@@ -57,7 +53,7 @@ func (p *populationHistory) receiveActivity(c *gin.Context) {
 	_, err = p.db.ExecContext(c.Request.Context(), `INSERT INTO player_activity
 		(server_id, event_id, at_ms, steam_id, name, action) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT (server_id, event_id) DO NOTHING`,
-		communityServers[index].ID, e.ID, e.At, e.SteamID, e.Name, e.Action)
+		id, e.ID, e.At, e.SteamID, e.Name, e.Action)
 	if err != nil {
 		c.Error(err)
 		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)

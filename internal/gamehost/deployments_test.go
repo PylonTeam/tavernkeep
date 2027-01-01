@@ -20,6 +20,42 @@ import (
 	"resin/tavernkeep/internal/worldgen"
 )
 
+func TestReleaseModeMods(t *testing.T) {
+	for _, tc := range []struct {
+		mode    string
+		mods    []string
+		wantErr string
+	}{
+		{"arenas", []string{"PvPArenas"}, ""},
+		{"duels", []string{"Duels", "Pylon"}, ""},
+		{"adventure", []string{"PvPAdventure"}, "missing required mod AtlasGen"},
+		{"adventure", []string{"AtlasGen"}, "missing required mod PvPAdventure"},
+		{"arenas", []string{"Pylon"}, "missing required mod PvPArenas"},
+		{"duels", []string{"Pylon"}, "missing required mod Duels"},
+		{"duels", []string{"Duels", "PvPArenas"}, "PvPArenas belongs to a different gamemode"},
+		{"arenas", []string{"PvPArenas", "PvPAdventure"}, "PvPAdventure belongs to a different gamemode"},
+	} {
+		t.Run(tc.mode+"/"+strings.Join(tc.mods, "+"), func(t *testing.T) {
+			base, upload := t.TempDir(), t.TempDir()
+			if err := os.Mkdir(filepath.Join(base, "Mods"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(base, "Mods", "enabled.json"), []byte("[]"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range tc.mods {
+				if err := os.WriteFile(filepath.Join(upload, name+".tmod"), fixtureMod(name), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := publish(t.TempDir(), base, change{mode: tc.mode, upload: upload})
+			if (err == nil) != (tc.wantErr == "") || err != nil && err.Error() != tc.wantErr {
+				t.Fatalf("publish returned %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
 // A metadata-only mod. No game binary or real game server is needed.
 func fixtureMod(name string) []byte {
 	text := func(s string) string { return string([]byte{byte(len(s))}) + s }

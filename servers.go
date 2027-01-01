@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"resin/tavernkeep/internal/gamehost"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -30,14 +32,31 @@ type communityServer struct {
 // Mirrors Pylon/Common/MainMenu/ServerList/CommunityServers.cs. Only these
 // local game sockets are queried, regardless of the incoming URL.
 var communityServers = [...]communityServer{
-	{"adventure-1", "Adventure", "adventure", 7777},
-	{"adventure-2", "Adventure 2", "adventure", 7778},
-	{"adventure-3", "Adventure 3", "adventure", 7779},
-	{"adventure-4", "Adventure 4", "adventure", 7776},
-	{"arenas-1", "Arenas", "arenas", 7780},
-	{"arenas-2", "Arenas 2", "arenas", 7781},
-	{"duels-1", "Duels", "duels", 7791},
-	{"duels-2", "Duels 2", "duels", 7792},
+	communitySlot("adventure-1", "Adventure", 7777),
+	communitySlot("adventure-2", "Adventure 2", 7778),
+	communitySlot("adventure-3", "Adventure 3", 7779),
+	communitySlot("adventure-4", "Adventure 4", 7776),
+	communitySlot("arenas-1", "Arenas", 7780),
+	communitySlot("arenas-2", "Arenas 2", 7781),
+	communitySlot("duels-1", "Duels", 7791),
+	communitySlot("duels-2", "Duels 2", 7792),
+}
+
+func communitySlot(id, name string, port int) communityServer {
+	return communityServer{ID: id, Name: name, Mode: gamehost.ServerMode(id), Port: port}
+}
+
+// Keep browser rows in Pylon's display order. Workers identify the same
+// servers by port, while all per-server state is keyed by ID.
+var serverIndexByID, serverIDByPort = indexCommunityServers()
+
+func indexCommunityServers() (map[string]int, map[string]string) {
+	byID, byPort := make(map[string]int), make(map[string]string)
+	for i, s := range communityServers {
+		byID[s.ID] = i
+		byPort[strconv.Itoa(s.Port)] = s.ID
+	}
+	return byID, byPort
 }
 
 type serverRow struct {
@@ -114,8 +133,8 @@ func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 		abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
 		return
 	}
-	index := slices.IndexFunc(communityServers[:], func(s communityServer) bool { return s.ID == id })
-	if id != "" && index < 0 {
+	index, known := serverIndexByID[id]
+	if id != "" && !known {
 		abortStatusError(c, http.StatusNotFound, errors.New("unknown server"))
 		return
 	}
@@ -126,7 +145,7 @@ func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 	if delayed {
 		rows = b.spectatorRows(rows, time.Now())
 	}
-	if index >= 0 {
+	if known {
 		row := rows[index]
 		if row.Match != nil {
 			match := *row.Match
@@ -283,8 +302,8 @@ func checkedServer(server communityServer, old serverRow, result serverProbeResu
 				return row
 			}
 			row.RequiredMods = slices.Clone(details.Mods)
-			expected := map[string]string{"adventure": "PvPAdventure", "arenas": "PvPArenas", "duels": "Duels"}[server.Mode]
-			verified := slices.ContainsFunc(details.Mods, func(m serverMod) bool { return m.Name == expected })
+			mode, known := gamehost.LookupMode(server.Mode)
+			verified := known && slices.ContainsFunc(details.Mods, func(m serverMod) bool { return m.Name == mode.RequiredMod })
 			row.ModeVerified = &verified
 			if verified {
 				row.Match = details.Match

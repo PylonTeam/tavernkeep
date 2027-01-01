@@ -255,6 +255,7 @@ func TestServerLogRejectsBadUpload(t *testing.T) {
 		f.upload(t, key, query, "x", 401)
 	}
 	f.upload(t, testLogKey, strings.Replace(query, "7791", "9000", 1), "x", 404)
+	f.upload(t, testLogKey, strings.Replace(query, "7791", "07791", 1), "x", 404)
 	f.upload(t, testLogKey, strings.Replace(query, testLogRun, "bad", 1), "x", 400)
 	for _, extra := range []string{"&tail=1", "&offset=0", "&port=7792", "&length=1", "&run=" + nextLogRun} {
 		f.upload(t, testLogKey, query+extra, "x", 400)

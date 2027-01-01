@@ -24,15 +24,6 @@ type previewClient interface {
 	Preview(context.Context, gamehost.PreviewRequest) ([]byte, error)
 }
 
-func hostServer(id string) communityServer {
-	for _, s := range communityServers {
-		if s.ID == id {
-			return s
-		}
-	}
-	return communityServer{}
-}
-
 // Lifecycle and world operations must still work when Pylon is offline.
 // Use the same signed-in admin policy but a separate local host transport.
 func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) {
@@ -49,14 +40,15 @@ func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) 
 			return
 		}
 		form := req.PostForm
-		server := hostServer(form.Get("id"))
+		index, known := serverIndexByID[form.Get("id")]
 		revision := form.Get("revision")
 		sequence, err := strconv.ParseUint(form.Get("sequence"), 10, 32)
 		if len(form) != 3 || len(form["id"]) != 1 || len(form["revision"]) != 1 || len(form["sequence"]) != 1 ||
-			server.Port == 0 || revision == "" || err != nil || sequence == 0 {
+			!known || revision == "" || err != nil || sequence == 0 {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
+		server := communityServers[index]
 		frame, err := client.Preview(req.Context(), gamehost.PreviewRequest{
 			Server: server.ID, Port: server.Port, Revision: revision, Sequence: uint32(sequence),
 		})
@@ -83,13 +75,18 @@ func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) 
 			return
 		}
 		form := req.PostForm
-		server := hostServer(form.Get("id"))
+		index, known := serverIndexByID[form.Get("id")]
+		if !known {
+			c.AbortWithStatus(http.StatusBadRequest)
+			return
+		}
+		server := communityServers[index]
 		cmd := gamehost.Request{Server: server.ID, Port: server.Port, Action: form.Get("action")}
 		adventure := server.Mode == "adventure"
 		payload := strings.TrimSpace(form.Get("payload"))
 		dec := json.NewDecoder(strings.NewReader(payload))
 		dec.DisallowUnknownFields()
-		if cmd.Port == 0 || !strings.HasPrefix(payload, "{") || dec.Decode(&cmd.Edit) != nil || dec.Decode(new(any)) != io.EOF {
+		if !strings.HasPrefix(payload, "{") || dec.Decode(&cmd.Edit) != nil || dec.Decode(new(any)) != io.EOF {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}

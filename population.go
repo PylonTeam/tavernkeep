@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -119,7 +118,7 @@ func populationRange(c *gin.Context) (string, int, bool) {
 		abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
 		return "", 0, false
 	}
-	if !slices.ContainsFunc(communityServers[:], func(s communityServer) bool { return s.ID == id }) {
+	if _, ok := serverIndexByID[id]; !ok {
 		abortStatusError(c, http.StatusNotFound, errors.New("unknown server"))
 		return "", 0, false
 	}

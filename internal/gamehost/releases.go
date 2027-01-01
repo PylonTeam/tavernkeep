@@ -76,11 +76,6 @@ func (idx *releaseIndex) selected() string {
 var validRelease = regexp.MustCompile("^[a-f0-9]{64}$")
 var errUnseeded = errors.New("Import this gamemode's initial files with deploy.py before deploying.")
 
-func gameMode(id string) string {
-	mode, _, _ := strings.Cut(id, "-")
-	return mode
-}
-
 func loadIndex(dir string) (releaseIndex, error) {
 	var index releaseIndex
 	data, err := os.ReadFile(filepath.Join(dir, "index.json"))
@@ -104,7 +99,7 @@ func assignedPack(root, id string) (string, string, error) {
 	if root == "" {
 		return "", "", nil
 	}
-	dir := filepath.Join(root, gameMode(id))
+	dir := filepath.Join(root, ServerMode(id))
 	index, err := loadIndex(dir)
 	// Allow enabling gamemodes one at a time.
 	if errors.Is(err, errUnseeded) {
@@ -206,7 +201,7 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 		view.Staged = &m
 	}
 	for _, cfg := range h.config.Servers {
-		if gameMode(cfg.ID) != mode {
+		if ServerMode(cfg.ID) != mode {
 			continue
 		}
 		row := ServerPack{ID: cfg.ID, Port: cfg.Port}
@@ -301,13 +296,13 @@ func publish(dir, base string, d change) (string, error) {
 	if !validRelease.MatchString(m.ID) {
 		return "", errors.New("invalid package hash")
 	}
-	for key, modName := range map[string]string{"adventure": "PvPAdventure", "duels": "Duels", "arenas": "PvPArenas"} {
-		present := slices.ContainsFunc(m.Mods, func(mod packs.Mod) bool { return mod.Name == modName })
-		if key == d.mode && !present {
-			return "", fmt.Errorf("missing required mod %s", modName)
+	for _, mode := range modes {
+		present := slices.ContainsFunc(m.Mods, func(mod packs.Mod) bool { return mod.Name == mode.RequiredMod })
+		if mode.Name == d.mode && !present {
+			return "", fmt.Errorf("missing required mod %s", mode.RequiredMod)
 		}
-		if key != d.mode && present {
-			return "", fmt.Errorf("%s belongs to a different gamemode", modName)
+		if mode.Name != d.mode && present {
+			return "", fmt.Errorf("%s belongs to a different gamemode", mode.RequiredMod)
 		}
 	}
 	if d.mode == "adventure" {

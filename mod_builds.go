@@ -131,13 +131,9 @@ func (b *modBuilds) commits(c *gin.Context) {
 	c.JSON(200, commits)
 }
 
-func validBuildMode(mode string) bool {
-	return mode == "adventure" || mode == "arenas" || mode == "duels"
-}
-
 func (b *modBuilds) status(c *gin.Context) {
 	mode := c.Query("mode")
-	if !validBuildMode(mode) {
+	if _, ok := gamehost.LookupMode(mode); !ok {
 		c.JSON(400, gin.H{"error": "Invalid gamemode."})
 		return
 	}
@@ -169,14 +165,14 @@ func (b *modBuilds) start(c *gin.Context) {
 	}
 	mode, mod := r.PostForm.Get("mode"), r.PostForm.Get("mod")
 	revision, branch, commit := r.PostForm.Get("revision"), r.PostForm.Get("branch"), r.PostForm.Get("commit")
-	if !validBuildMode(mode) || revision == "" || modbuild.Preferred(mod) == "" || !modbuild.ValidCommit(commit) || len(branch) > 255 || strings.ContainsAny(branch, "\x00\r\n") {
+	if _, ok := gamehost.LookupMode(mode); !ok || revision == "" || modbuild.Preferred(mod) == "" || !modbuild.ValidCommit(commit) || len(branch) > 255 || strings.ContainsAny(branch, "\x00\r\n") {
 		c.JSON(400, gin.H{"error": "Invalid mode, revision, mod, branch or commit."})
 		return
 	}
 	if branch == "" {
 		branch = modbuild.Preferred(mod)
 	}
-	if required := map[string]string{"PvPAdventure": "adventure", "PvPArenas": "arenas", "Duels": "duels"}[mod]; required != "" && required != mode {
+	if required := gamehost.ModeForMod(mod); required != "" && required != mode {
 		c.JSON(400, gin.H{"error": "This mod belongs to another game mode."})
 		return
 	}

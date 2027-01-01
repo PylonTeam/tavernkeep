@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"resin/tavernkeep/internal/gamehost"
 )
 
 const logsHelp = `pylon logs <server>
@@ -21,10 +23,8 @@ const logsHelp = `pylon logs <server>
   -n, --lines N  Last N entries (default 50)
 `
 
-var serverID = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
-
 func journalArgs(id string, args []string) ([]string, error) {
-	if !serverID.MatchString(id) {
+	if !gamehost.ValidServerID(id) {
 		return nil, errors.New("invalid game server ID")
 	}
 	fs := flag.NewFlagSet("logs", flag.ContinueOnError)
