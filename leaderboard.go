@@ -10,13 +10,13 @@ import (
 )
 
 type PlayerStats struct {
-	Kills           uint32                      `json:"kills" binding:"required"`
-	Deaths          uint32                      `json:"deaths" binding:"required"`
-	Wins            uint32                      `json:"wins" binding:"required"`
-	Games           uint32                      `json:"games" binding:"required"`
-	TeamPointsTotal uint32                      `json:"teamPointsTotal,omitempty"`
-	Stats           map[string]uint32           `json:"stats" binding:"required"`
-	ItemStats       map[string]map[int32]uint32 `json:"itemStats" binding:"required"`
+	Kills           uint64                      `json:"kills" binding:"required"`
+	Deaths          uint64                      `json:"deaths" binding:"required"`
+	Wins            uint64                      `json:"wins" binding:"required"`
+	Games           uint64                      `json:"games" binding:"required"`
+	TeamPointsTotal uint64                      `json:"teamPointsTotal,omitempty"`
+	Stats           map[string]uint64           `json:"stats" binding:"required"`
+	ItemStats       map[string]map[int32]uint64 `json:"itemStats" binding:"required"`
 }
 
 type LeaderboardEntry struct {
@@ -68,8 +68,8 @@ func loadLeaderboard(ctx context.Context, q leaderboardQuery) ([]LeaderboardEntr
 			return err
 		}
 		player.AvatarURL = steamAvatars.lookup(player.ID)
-		stats.Stats = map[string]uint32{}
-		stats.ItemStats = map[string]map[int32]uint32{}
+		stats.Stats = map[string]uint64{}
+		stats.ItemStats = map[string]map[int32]uint64{}
 		byID[player.ID] = len(all)
 		all = append(all, player)
 		return nil
@@ -81,7 +81,7 @@ func loadLeaderboard(ctx context.Context, q leaderboardQuery) ([]LeaderboardEntr
 	err = scanRows(tx, queryMatchAggregatePlayerStatStmt, func(row *sql.Rows) error {
 		var id uint64
 		var key string
-		var value uint32
+		var value uint64
 		if err := row.Scan(&id, &key, &value); err != nil {
 			return err
 		}
@@ -109,14 +109,14 @@ func loadLeaderboard(ctx context.Context, q leaderboardQuery) ([]LeaderboardEntr
 		var id uint64
 		var key string
 		var item int32
-		var value uint32
+		var value uint64
 		if err := row.Scan(&id, &key, &item, &value); err != nil {
 			return err
 		}
 		if i, ok := byID[id]; ok {
 			items := all[i].Stats.ItemStats
 			if items[key] == nil {
-				items[key] = map[int32]uint32{}
+				items[key] = map[int32]uint64{}
 			}
 			items[key][item] = value
 		}

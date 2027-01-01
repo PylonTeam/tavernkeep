@@ -91,8 +91,8 @@ func TestOfficialDuelsMatchModeIsolation(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		mode  string
-		kills uint32
-		wins  uint32
+		kills uint64
+		wins  uint64
 	}{{"duels", 2, 1}, {"arenas", 7, 0}} {
 		t.Run(tc.mode, func(t *testing.T) {
 			for _, query := range []string{"?gameMode=" + tc.mode, fmt.Sprintf("?gameMode=%s&id=%d", tc.mode, arenasTestPlayer)} {

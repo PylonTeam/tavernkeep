@@ -40,6 +40,14 @@ func TestMatchSubmissionFormats(t *testing.T) {
 		{"v2", true, noMetrics, 400, "must include replay"},
 		{"v2", true, "{}", 400, ErrUnsupportedGameMode.Error()},
 		{"v2", true, "", 400, "Payload"},
+		{"v1", false, strings.Replace(noMetrics, `"1":{}`, `"1":{"kills":-1}`, 1), 400, "kills"},
+		{"v2", true, strings.Replace(noMetrics, `"1":{}`, `"1":{"deaths":-1}`, 1), 400, "deaths"},
+		{"v2", true, strings.Replace(noMetrics, `"1":{}`, `"1":{"stats":{"hits":0}}`, 1), 400, "stats"},
+		{"v2", true, strings.Replace(noMetrics, `"1":{}`, `"1":{"itemStats":{"hits":{"7":0}}}`, 1), 400, "item stats"},
+		{"v1", false, strings.Replace(noMetrics, `"1":{}`, `"0":{}`, 1), 400, "player ID"},
+		{"v1", false, strings.Replace(noMetrics, `"1":{}`, `"1":{"team":2}`, 1), 400, "team"},
+		{"v1", false, strings.Replace(noMetrics, `[null]`, `[null,{"points":-1}]`, 1), 400, "negative team points"},
+		{"v1", false, strings.Replace(noMetrics, `[null]`, `[null,{"bosses":[1,1]}]`, 1), 400, "duplicate team boss"},
 	} {
 		var b bytes.Buffer
 		contentType := "application/json"

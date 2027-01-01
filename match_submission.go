@@ -81,18 +81,41 @@ func readMatchSubmission(c *gin.Context, m *Match) (*multipart.FileHeader, bool)
 			err = json.Unmarshal([]byte(body.Payload), m)
 		}
 		replay = body.Replay
-		if err == nil && replay == nil {
-			err = errors.New("must include replay")
-		}
 	default:
 		abortStatusError(c, http.StatusBadRequest, ErrVersion)
 		return nil, false
+	}
+	if err == nil {
+		err = m.validateSubmittedStats()
+	}
+	if err == nil && c.GetUint32("version") == 2 && replay == nil {
+		err = errors.New("must include replay")
 	}
 	if err != nil {
 		abortStatusError(c, http.StatusBadRequest, fmt.Errorf("%w: %w", ErrMalformedBody, err))
 		return nil, false
 	}
 	return replay, true
+}
+
+// Only submissions use sparse, positive counters. History can explicitly
+// return zero assists to distinguish tracked games from untracked ones.
+func (m *Match) validateSubmittedStats() error {
+	for _, p := range m.Players {
+		for _, value := range p.Stats {
+			if value == 0 {
+				return fmt.Errorf("%w: stats must be positive", ErrMalformedMatch)
+			}
+		}
+		for _, items := range p.ItemStats {
+			for _, value := range items {
+				if value == 0 {
+					return fmt.Errorf("%w: item stats must be positive", ErrMalformedMatch)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 var errMatchConflict = errors.New("match token already used for a different result")

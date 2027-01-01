@@ -208,12 +208,13 @@ WHERE prototype = ?
 	// Restrict by match ID first so SQLite can use the match_id-leading
 	// primary keys instead of scanning all player stats for a small mode.
 	const inMode = ` IN (SELECT id FROM match WHERE game_mode = ?1 OR ?1 IS NULL)`
-	prepare(&queryMatchAggregatePlayerStmt, `SELECT p.id, p.name, SUM(p.kills), SUM(p.deaths), SUM(p.winner), COUNT(*),
+	// Older reports could contain negative counts. Ignore those values in totals and ranking.
+	prepare(&queryMatchAggregatePlayerStmt, `SELECT p.id, p.name, SUM(MAX(p.kills, 0)), SUM(MAX(p.deaths, 0)), SUM(p.winner), COUNT(*),
 			COALESCE(SUM(t.points), 0)
 		FROM match_player p JOIN match m ON p.match_id = m.id
 		LEFT JOIN match_team t ON m.game_mode = 'pvpa' AND p.match_id = t.match_id AND p.team = t.team
 		WHERE m.id`+inMode+`
-		GROUP BY p.id ORDER BY SUM(p.winner) DESC, SUM(p.kills) DESC, MAX(m.start)`)
+		GROUP BY p.id ORDER BY SUM(p.winner) DESC, SUM(MAX(p.kills, 0)) DESC, MAX(m.start)`)
 	prepare(&queryMatchAggregatePlayerStatStmt, `SELECT s.id, s.key, SUM(s.value)
 		FROM match_player_stat s WHERE s.match_id`+inMode+`
 		GROUP BY s.id, s.key`)

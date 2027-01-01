@@ -113,7 +113,13 @@ func (m *Match) validate() error {
 	}
 
 	allowBossDamage := m.GameMode == "arenas" || m.GameMode == "pvpa"
-	for _, p := range m.Players {
+	for id, p := range m.Players {
+		if id == 0 || p.Kills < 0 || p.Deaths < 0 {
+			return fmt.Errorf("%w: invalid player ID, kills or deaths", ErrMalformedMatch)
+		}
+		if uint64(p.Team) >= uint64(len(m.Teams)) || p.Team != 0 && m.Teams[p.Team] == nil {
+			return fmt.Errorf("%w: unknown player team", ErrMalformedMatch)
+		}
 		if !allowBossDamage && p.BossDamage != nil {
 			return fmt.Errorf("%w: cannot provide player boss damage for this game mode", ErrMalformedMatch)
 		}
@@ -132,6 +138,16 @@ func (m *Match) validate() error {
 	for _, t := range m.Teams {
 		if t == nil {
 			continue
+		}
+		if t.Points != nil && *t.Points < 0 {
+			return fmt.Errorf("%w: negative team points", ErrMalformedMatch)
+		}
+		seen := make(map[int16]bool)
+		for _, boss := range t.Bosses {
+			if seen[boss] {
+				return fmt.Errorf("%w: duplicate team boss", ErrMalformedMatch)
+			}
+			seen[boss] = true
 		}
 		if m.GameMode != "pvpa" && t.Points != nil {
 			return fmt.Errorf("%w: cannot provide points for this game mode", ErrMalformedMatch)

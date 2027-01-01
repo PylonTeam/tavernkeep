@@ -125,7 +125,7 @@ func TestLeaderboardItemSelection(t *testing.T) {
 			got := get(scope + q)
 			for i, entry := range full {
 				if q != fmt.Sprintf("itemsFor=%d", entry.ID) {
-					entry.Stats.ItemStats = map[string]map[int32]uint32{}
+					entry.Stats.ItemStats = map[string]map[int32]uint64{}
 				}
 				if !reflect.DeepEqual(got[i], entry) {
 					t.Fatalf("rank %d for %s%s: got %+v, want %+v", i, scope, q, got[i], entry)
@@ -179,5 +179,33 @@ func TestFilteredHistoryPreservesOpponentsAndRounds(t *testing.T) {
 	}
 	if opponent := m.Players[33]; opponent.Stats["assists"] != 9 || !reflect.DeepEqual(opponent.GemCaptures, []uint32{0, 3, 0, 5}) {
 		t.Fatalf("incorrect opponent rounds: %+v", opponent)
+	}
+}
+
+func TestLeaderboardWideTotalsAndLegacyCounts(t *testing.T) {
+	conn := arenasTestDB(t)
+	arenasTestExec(t, conn, `INSERT INTO match(id, start, end, game_mode, official_identity_subject, official_identity_fingerprint)
+		VALUES (1,1,2,'pvpa','a','b'),(2,3,4,'pvpa','a','b'),(3,5,6,'pvpa','a','b');
+		INSERT INTO match_player(match_id, id, name, team, kills, deaths, winner) VALUES
+		(1,11,'Bob',1,2147483647,2147483647,0),(2,11,'Bob',1,2147483647,2147483647,0),
+		(3,11,'Bob',1,2,2,0),(1,22,'Legacy',2,-3,-5,0),(2,22,'Legacy',2,1,0,0);
+		INSERT INTO match_team(match_id,team,points) VALUES (1,1,2147483647),(2,1,2147483647),(3,1,2);
+		INSERT INTO match_player_stat VALUES (1,11,'damage',4294967295),(2,11,'damage',1);
+		INSERT INTO match_player_item_stat VALUES (1,11,'damage',7,4294967295),(2,11,'damage',7,1);`)
+	id := uint64(11)
+	for _, q := range []leaderboardQuery{{}, {Compact: true}, {ItemsFor: &id}} {
+		rows, err := loadLeaderboard(t.Context(), q)
+		if err != nil || len(rows) != 2 || rows[0].ID != id {
+			t.Fatalf("leaderboard: %v, %v", rows, err)
+		}
+		const want = 1 << 32
+		s := rows[0].Stats
+		if s.Kills != want || s.Deaths != want || s.TeamPointsTotal != want || s.Stats["damage"] != want ||
+			!q.Compact && s.ItemStats["damage"][7] != want {
+			t.Fatalf("incorrect totals: %+v", s)
+		}
+		if legacy := rows[1].Stats; legacy.Kills != 1 || legacy.Deaths != 0 {
+			t.Fatalf("legacy counts: %+v", legacy)
+		}
 	}
 }
