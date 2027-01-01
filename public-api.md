@@ -212,6 +212,20 @@ job applies one validated .tmod to the gamemode and never restarts a server. Rel
 deployments on completion, failure or if the job disappears. Jobs are held in memory until the
 next request for the mode or an API restart.
 
+### Retrying match reports
+
+Use the same `metrics.match_token` for each attempt at one game. The API
+also recognizes `mapReplayToken` and matches older, tokenless reports by
+their normalized result. Retries from the same official identity and mode
+return 200 with the saved ID. A new match returns 201. Reusing a token for
+a different result returns 409. Receipts start with reports saved after
+this upgrade.
+
+`POST /match/v2` returns the match ID before the Reese upload completes.
+Read `replayUrl` from match history once storage confirms the upload.
+Submitting the same result and file again can restore a missing replay
+without repeating rewards.
+
 ### Browser map replays (admins only)
 
 An official server running updated Pylon and PylonMatch with `-live` sends

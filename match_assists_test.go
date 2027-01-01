@@ -50,7 +50,7 @@ func TestMatchTrackedAssistsRoundTrip(t *testing.T) {
 	} {
 		m := tc.match
 		m.Start, m.End = time.Unix(100, 0), time.Unix(160, 0)
-		m.Metrics = map[string]string{"match_token": "fixture"}
+		m.Metrics = map[string]string{"match_token": "fixture-" + tc.flag}
 		if tc.flag != "" {
 			m.Metrics["assists_tracked"] = tc.flag
 		}

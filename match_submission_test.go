@@ -2,11 +2,19 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -101,4 +109,130 @@ func TestMatchRoundRollback(t *testing.T) {
 	check("SELECT value FROM match_player_item_stat WHERE id='42' AND item=7 AND key='hits'", 2)
 	check("SELECT gem_captures FROM match_team_round WHERE team=2 AND \"index\"=1", 1)
 	check("SELECT count(*) FROM match_player_round WHERE id='42'", 2)
+}
+
+func waitForReplay(t *testing.T, id int64) {
+	t.Helper()
+	if ch, ok := replayUploads.Load(id); ok {
+		select {
+		case <-ch.(chan struct{}):
+		case <-time.After(5 * time.Second):
+			t.Fatal("waiting for replay upload")
+		}
+	}
+}
+
+func TestMatchRetry(t *testing.T) {
+	conn := arenasTestDB(t)
+	seedArenasTestDefinitions(t, conn)
+	arenasTestExec(t, conn, `INSERT INTO official(name,key) VALUES ('Host','test'),('Other','other');
+ INSERT INTO profile VALUES('42',5,0,0,0,0,0,0,0,0,0,0)`)
+	r := gin.New()
+	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
+	const result = `{"start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:03:00Z","gameMode":"arenas","boss":4,
+ "players":{"42":{"name":"A","winner":true,"reward":3,"team":1}},"metrics":{"match_token":"abc"},"teams":[null,{}]}`
+	post := func(key, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/match/v1", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+key)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+	replies := make(chan *httptest.ResponseRecorder, 6)
+	for i := 0; i < cap(replies); i++ {
+		go func() { replies <- post("test", result) }()
+	}
+	created := 0
+	for i := 0; i < cap(replies); i++ {
+		w := <-replies
+		if w.Code == 201 {
+			created++
+		} else if w.Code != 200 {
+			t.Fatal(w.Code, w.Body)
+		}
+		var row struct{ ID int64 }
+		if json.Unmarshal(w.Body.Bytes(), &row) != nil || row.ID != 1 {
+			t.Fatal(w.Body)
+		}
+	}
+	var gems, progress int
+	if err := conn.QueryRow("SELECT gems, progress FROM profile JOIN achievement USING(id) WHERE name='win_5'").Scan(&gems, &progress); err != nil || created != 1 || gems != 8 || progress != 1 {
+		t.Fatal(err, created, gems, progress)
+	}
+	if w := post("test", strings.Replace(result, `"reward":3`, `"reward":4`, 1)); w.Code != 409 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := post("other", result); w.Code != 201 {
+		t.Fatal(w.Code, w.Body)
+	}
+	legacy := strings.Replace(result, `"match_token":"abc"`, "", 1)
+	if w := post("test", legacy); w.Code != 201 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if w := post("test", strings.Replace(legacy, `"team":1`, `"team": 1`, 1)); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+}
+
+func TestSlowReplayAndRetry(t *testing.T) {
+	conn := arenasTestDB(t)
+	arenasTestExec(t, conn, "INSERT INTO official(name,key) VALUES('Host','test')")
+	var calls atomic.Int32
+	release := make(chan struct{})
+	storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil || string(data) != "fixture" {
+			t.Error(err, string(data))
+		}
+		if calls.Add(1) == 1 {
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second):
+				t.Error("response waited for S3")
+			}
+			w.WriteHeader(503)
+		}
+	}))
+	defer storage.Close()
+	old, bucket, endpoint := s3Client, s3ReplayBucket, s3Endpoint
+	defer func() { s3Client, s3ReplayBucket, s3Endpoint = old, bucket, endpoint }()
+	s3ReplayBucket, s3Endpoint = "bucket", "example.invalid"
+	s3Client = s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(storage.URL), Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), Retryer: aws.NopRetryer{}, UsePathStyle: true})
+	r := gin.New()
+	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
+	post := func(want int) string {
+		t.Helper()
+		var b bytes.Buffer
+		form := multipart.NewWriter(&b)
+		form.WriteField("payload", `{"start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z","gameMode":"duels","players":{"1":{}},"teams":[null]}`)
+		f, err := form.CreateFormFile("replay", "game.reese")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fmt.Fprint(f, "fixture")
+		form.Close()
+		req := httptest.NewRequest("POST", "/match/v2", &b)
+		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Content-Type", form.FormDataContentType())
+		if err := req.ParseMultipartForm(1); err != nil {
+			t.Fatal(err)
+		}
+		defer req.MultipartForm.RemoveAll()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != want || !strings.Contains(w.Body.String(), `"id":1`) {
+			t.Fatal(w.Code, w.Body)
+		}
+		return w.Body.String()
+	}
+	post(201)
+	post(200)
+	close(release)
+	waitForReplay(t, 1)
+	post(200)
+	waitForReplay(t, 1)
+	if !strings.Contains(post(200), "Duels-1.reese") || calls.Load() != 2 {
+		t.Fatal("replay retry count", calls.Load())
+	}
 }

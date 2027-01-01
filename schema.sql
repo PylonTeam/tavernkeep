@@ -86,6 +86,14 @@ CREATE TABLE IF NOT EXISTS match (
 	CONSTRAINT start_end_unity_check CHECK (start <= end)
 );
 
+CREATE TABLE IF NOT EXISTS match_receipt (
+    match_id INTEGER PRIMARY KEY REFERENCES match(id) ON DELETE CASCADE,
+    digest BLOB NOT NULL,
+    token TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_match_receipt_digest ON match_receipt(digest);
+CREATE INDEX IF NOT EXISTS idx_match_receipt_token ON match_receipt(token);
+
 CREATE TABLE IF NOT EXISTS match_map_replay (
 	match_id INTEGER PRIMARY KEY REFERENCES match(id) ON DELETE CASCADE,
 	part_count INTEGER NOT NULL DEFAULT 1,

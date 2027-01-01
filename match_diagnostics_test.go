@@ -96,6 +96,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 		router.ServeHTTP(rec, req)
 		return rec
 	}
+	var sequence int
 	post := func(version string, summary string, authorized bool) *httptest.ResponseRecorder {
 		t.Helper()
 		payload := `{"start":"2026-12-05T20:00:00Z","end":"2026-12-05T22:00:00Z",
@@ -104,7 +105,8 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 		if summary != "" {
 			payload += `,"diagnostics":` + summary
 		}
-		payload += "}"
+		sequence++
+		payload = strings.Replace(payload, `"fixtureMetric"`, fmt.Sprintf(`"match_token":"test-%d","fixtureMetric"`, sequence), 1) + "}"
 		if version == "v1" {
 			return request(http.MethodPost, "/match/v1", "application/json", strings.NewReader(payload), authorized)
 		}
@@ -123,7 +125,13 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 		if err := writer.Close(); err != nil {
 			t.Fatal(err)
 		}
-		return request(http.MethodPost, "/match/v2", writer.FormDataContentType(), &buffer, authorized)
+		rec := request(http.MethodPost, "/match/v2", writer.FormDataContentType(), &buffer, authorized)
+		var reply struct{ ID int64 }
+		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		waitForReplay(t, reply.ID)
+		return rec
 	}
 	read := func(query string) *httptest.ResponseRecorder {
 		return request(http.MethodGet, "/match/v1"+query, "", nil, false)
@@ -152,11 +160,14 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 			ReplayURL *string `json:"replayUrl"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil || reply.ID <= 0 ||
-			(version == "v2") != (reply.ReplayURL != nil) {
-			t.Fatalf("%s response lacks match/replay fields: %s (%v)", version, postResponse, err)
+			reply.ReplayURL != nil {
+			t.Fatalf("%s unexpected initial response: %s (%v)", version, postResponse, err)
 		}
-		if reply.ReplayURL != nil && *reply.ReplayURL != fmt.Sprintf("https://example.invalid/replay/TPVPA-%d.reese", reply.ID) {
-			t.Fatalf("unexpected replay URL: %s", *reply.ReplayURL)
+		if err := conn.QueryRow("SELECT replay_url FROM match WHERE id=?", reply.ID).Scan(&reply.ReplayURL); err != nil {
+			t.Fatal(err)
+		}
+		if (version == "v2") != (reply.ReplayURL != nil) || reply.ReplayURL != nil && *reply.ReplayURL != fmt.Sprintf("https://example.invalid/replay/TPVPA-%d.reese", reply.ID) {
+			t.Fatalf("%s: wrong stored replay URL for match %d", version, reply.ID)
 		}
 		postedIDs = append(postedIDs, reply.ID)
 		get := readDiagnostics(reply.ID)

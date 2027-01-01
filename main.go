@@ -24,7 +24,6 @@ import (
 var ErrNoSteamAuth = errors.New("no steam auth")
 var ErrNoOfficialAuth = errors.New("no official auth")
 var ErrDatabase = errors.New("database issue")
-var ErrReplaySave = errors.New("issue saving replay")
 var ErrMalformedBody = errors.New("malformed body")
 var ErrMalformedQuery = errors.New("malformed query")
 var ErrMalformedMatch = errors.New("malformed match")

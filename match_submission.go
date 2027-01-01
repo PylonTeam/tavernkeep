@@ -1,20 +1,16 @@
 package main
 
 import (
-	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"maps"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -31,31 +27,32 @@ func recordMatchHandler(c *gin.Context) {
 	if !ok {
 		return
 	}
-	saved, err := recordMatch(m, official)
-	if err != nil {
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+	saved, created, err := recordMatch(m, official)
+	if errors.Is(err, errMatchConflict) {
+		abortStatusError(c, http.StatusConflict, err)
 		return
 	}
-	if pylonGUID.MatchString(m.mapReplayToken) {
-		publishMapReplay(saved.ID, official, m.mapReplayToken, m.Start, m.End)
+	if err != nil {
+		abortDatabase(c, err)
+		return
 	}
-	invalidateStatsSummary()
-	if steamAvatars != nil {
+	if created {
+		if pylonGUID.MatchString(m.mapReplayToken) {
+			publishMapReplay(saved.ID, official, m.mapReplayToken, m.Start, m.End)
+		}
+		invalidateStatsSummary()
 		for id := range saved.Players {
 			steamAvatars.lookup(id)
 		}
 	}
-	if replayHeader != nil {
-		// The match is already saved. A storage problem only costs it the replay.
-		if replayURL, err := saveReplay(saved, replayHeader); err != nil {
-			log.Printf("Could not save the replay for match %d: %v", saved.ID, err)
-			c.Error(fmt.Errorf("%w: %w", ErrReplaySave, err))
-		} else {
-			saved.ReplayUrl = &replayURL
-		}
+	if replayHeader != nil && saved.ReplayUrl == nil {
+		queueReplay(saved.ID, m.GameMode, replayHeader)
 	}
-	c.JSON(http.StatusCreated, saved)
+	if created {
+		c.JSON(http.StatusCreated, saved)
+	} else {
+		c.JSON(http.StatusOK, saved)
+	}
 }
 
 // V1 uses Gin's JSON binding rules. V2 validates the multipart form and
@@ -98,29 +95,65 @@ func readMatchSubmission(c *gin.Context, m *Match) (*multipart.FileHeader, bool)
 	return replay, true
 }
 
-// Save the complete result even if the submitting server stops waiting.
-// No replay work can begin until all match writes and rewards commit.
-func recordMatch(m Match, official OfficialIdentity) (CompletedMatch, error) {
+var errMatchConflict = errors.New("match token already used for a different result")
+
+// Match reports can be retried after a lost response, with or without a
+// replay or diagnostics. Hash only the normalized game result. JSON sorts
+// map keys and omits the private recording and diagnostics fields.
+func recordMatch(m Match, official OfficialIdentity) (CompletedMatch, bool, error) {
 	if _, reserved := m.Metrics[matchDiagnosticsMetric]; reserved {
 		m.Metrics = maps.Clone(m.Metrics)
 		delete(m.Metrics, matchDiagnosticsMetric)
 	}
-	saved := CompletedMatch{Match: m, OfficialIdentity: official.Subject}
+	m.Start, m.End = m.Start.UTC(), m.End.UTC()
+	data, err := json.Marshal(m)
+	if err != nil {
+		return CompletedMatch{}, false, err
+	}
+	hash := sha256.Sum256(data)
+	token := m.Metrics["match_token"]
+	if token == "" && pylonGUID.MatchString(m.mapReplayToken) {
+		token = m.mapReplayToken
+	}
+
+	// BEGIN IMMEDIATE serializes the receipt check and the complete write,
+	// including rewards. A rollback leaves the report safe to submit again.
 	tx, err := db.Begin()
 	if err != nil {
-		return CompletedMatch{}, fmt.Errorf("%w: %w", ErrDatabase, err)
+		return CompletedMatch{}, false, err
 	}
 	defer tx.Rollback()
+	saved := CompletedMatch{Match: m, OfficialIdentity: official.Subject}
+	var recorded int64
+	var same bool
+	err = tx.QueryRow(`SELECT m.id, m.recorded, m.replay_url, r.digest = ?1
+		FROM match_receipt r JOIN match m ON m.id = r.match_id
+		WHERE ((r.digest = ?1 AND (r.token = '' OR ?2 = '')) OR (r.token = ?2 AND ?2 <> ''))
+		AND m.official_identity_fingerprint = ?3 AND m.game_mode = ?4`,
+		hash[:], token, official.Fingerprint, m.GameMode).Scan(&saved.ID, &recorded, &saved.ReplayUrl, &same)
+	if err == nil {
+		if !same {
+			return CompletedMatch{}, false, errMatchConflict
+		}
+		saved.Recorded = time.Unix(recorded, 0)
+		return saved, false, nil
+	}
+	if err != sql.ErrNoRows {
+		return CompletedMatch{}, false, err
+	}
 	if err := saved.insert(tx, official.Fingerprint); err != nil {
-		return CompletedMatch{}, fmt.Errorf("%w: %w", ErrDatabase, err)
+		return CompletedMatch{}, false, err
+	}
+	if _, err := tx.Exec("INSERT INTO match_receipt(match_id, digest, token) VALUES(?, ?, ?)", saved.ID, hash[:], token); err != nil {
+		return CompletedMatch{}, false, err
 	}
 	if err := progressAchievementsViaMatch(tx, &saved.Match); err != nil {
-		return CompletedMatch{}, fmt.Errorf("issue progressing achievements via match: %w", err)
+		return CompletedMatch{}, false, fmt.Errorf("progress match achievements: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return CompletedMatch{}, fmt.Errorf("%w: %w", ErrDatabase, err)
+		return CompletedMatch{}, false, err
 	}
-	return saved, nil
+	return saved, true, nil
 }
 
 // Statements bound with tx.Stmt are closed by Commit or Rollback.
@@ -222,30 +255,4 @@ func matchAttachmentStem(gameMode string, matchID int64) string {
 		prefix = "Duels"
 	}
 	return fmt.Sprintf("%s-%d", prefix, matchID)
-}
-
-// Call this without an open transaction. The database has one connection, so
-// holding it during an upload stalls every other request.
-func saveReplay(m CompletedMatch, header *multipart.FileHeader) (string, error) {
-	replay, err := header.Open()
-	if err != nil {
-		return "", err
-	}
-	defer replay.Close()
-
-	// Game servers stop waiting after 10 seconds. Finish the upload anyway.
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-	defer cancel()
-	key := "replay/" + matchAttachmentStem(m.GameMode, m.ID) + ".reese"
-	if _, err := s3Client.PutObject(ctx, &s3.PutObjectInput{
-		Bucket: &s3ReplayBucket,
-		Key:    &key,
-		Body:   replay,
-		ACL:    types.ObjectCannedACLPublicRead,
-	}); err != nil {
-		return "", err
-	}
-	replayURL := (&url.URL{Scheme: "https", Host: s3Endpoint, Path: key}).String()
-	_, err = execUpdateMatchReplayStmt.ExecContext(ctx, replayURL, m.ID)
-	return replayURL, err
 }
