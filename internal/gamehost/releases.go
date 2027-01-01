@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,6 +218,73 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 		view.Servers = append(view.Servers, row)
 	}
 	return view, nil
+}
+
+// Name what a pack changes: mods with their new version, then config files.
+func changes(dir, from, to string) ([]string, error) {
+	old, err := manifest(dir, from)
+	if err != nil {
+		return nil, err
+	}
+	next, err := manifest(dir, to)
+	if err != nil {
+		return nil, err
+	}
+	var list []string
+	for _, m := range next.Mods {
+		if !slices.ContainsFunc(old.Mods, func(o packs.Mod) bool { return o.Name == m.Name && o.Hash == m.Hash }) {
+			list = append(list, m.Name+" "+m.Version)
+		}
+	}
+	for _, m := range old.Mods {
+		if !slices.ContainsFunc(next.Mods, func(n packs.Mod) bool { return n.Name == m.Name }) {
+			list = append(list, m.Name+" off")
+		}
+	}
+	for _, name := range next.Configs {
+		if hash := old.ConfigHashes[name]; len(old.ConfigHashes) > 0 && hash != next.ConfigHashes[name] {
+			list = append(list, name)
+		}
+	}
+	return list, nil
+}
+
+// Keep the last three applied packs, the draft and whatever a server still has
+// installed. A game keeps its pack until its next launch, so read its links too.
+func (h *Host) prune(mode, dir string, idx releaseIndex) {
+	keep := map[string]bool{}
+	for _, a := range idx.History {
+		if a.Result == "assigned" && len(keep) < 3 {
+			keep[a.Release] = true
+		}
+	}
+	keep[idx.Active], keep[idx.Staged] = true, true
+	for _, id := range h.modeServers(mode) {
+		save := filepath.Dir(h.servers[id].config.WorldDir)
+		keep[installedID(save)] = true
+		mods, _ := filepath.Glob(filepath.Join(save, "Mods", "*.tmod"))
+		for _, mod := range mods {
+			if target, err := os.Readlink(mod); err == nil {
+				keep[filepath.Base(filepath.Dir(filepath.Dir(target)))] = true
+			}
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "releases"))
+	for _, e := range entries {
+		if keep[e.Name()] || !e.IsDir() || !validRelease.MatchString(e.Name()) {
+			continue
+		}
+		// Rename first. A half-deleted pack must never look like a complete one.
+		path, old := releaseDir(dir, e.Name()), releaseDir(dir, ".old-"+rand.Text())
+		if failed := os.Rename(path, old); failed != nil {
+			err = errors.Join(err, failed)
+			continue
+		}
+		err = errors.Join(err, os.Remove(path+".json"), os.RemoveAll(old))
+	}
+	if err != nil {
+		log.Printf("%s: remove old packs: %v", mode, err)
+	}
 }
 
 func publish(dir, base string, d change) (string, error) {

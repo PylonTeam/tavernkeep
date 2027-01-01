@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/binary"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net"
@@ -208,6 +209,53 @@ func TestDeploymentLifecycle(t *testing.T) {
 	}
 }
 
+func TestOldPacksAreRemoved(t *testing.T) {
+	cfg, _, _, client := deploymentFixture(t)
+	const atlas = "AtlasGen_WorldConfig.json"
+	send := func(action, revision string, files map[string][]byte) Deployment {
+		t.Helper()
+		content, body := form(t, action, revision, files, nil)
+		view, _, err := client.Deploy(t.Context(), "adventure", "", content, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return view
+	}
+	width := func(n int) map[string][]byte {
+		return map[string][]byte{atlas: fmt.Appendf(nil, `{"General":{"WorldWidth":%d,"WorldHeight":1200}}`, n)}
+	}
+	files := width(4200)
+	files["PvPAdventure.tmod"], files["AtlasGen.tmod"] = fixtureMod("PvPAdventure"), fixtureMod("AtlasGen")
+	view := send("init", "", files)
+	packs := []string{view.Active.ID}
+	// This server never restarts, so it still needs the very first pack.
+	if err := installAssigned(cfg.PackRoot, cfg.Servers[0], ""); err != nil {
+		t.Fatal(err)
+	}
+	for n := range 5 {
+		view = send("stage", view.Revision, width(4300+n))
+		view = send("apply", view.Revision, nil)
+		packs = append(packs, view.Active.ID)
+	}
+	view = send("stage", view.Revision, width(4400))
+	view = send("discard", view.Revision, nil)
+	view = send("stage", view.Revision, width(4500))
+	want := map[string]bool{packs[0]: true, packs[3]: true, packs[4]: true, packs[5]: true, view.Staged.ID: true}
+	dir := filepath.Join(cfg.PackRoot, "adventure", "releases")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !want[strings.TrimSuffix(e.Name(), ".json")] {
+			t.Errorf("kept %s", e.Name())
+		}
+	}
+	if len(entries) != 2*len(want) {
+		t.Fatalf("expected %d packs with a manifest, got %d entries", len(want), len(entries))
+	}
+}
+
 func TestDeploymentModAndConfigEdits(t *testing.T) {
 	cfg, _, fake, client := deploymentFixture(t)
 	send := func(code int, action, revision string, fields map[string]string, files map[string][]byte) Deployment {
@@ -278,6 +326,9 @@ func TestDeploymentModAndConfigEdits(t *testing.T) {
 	if len(f.Active.Disabled) != 1 {
 		t.Fatal("unexpected active pack", f)
 	}
+	if got := strings.Join(f.History[0].Files, ","); got != "Tool off,"+config {
+		t.Fatal("unexpected changes in history", got)
+	}
 	if err := installAssigned(cfg.PackRoot, cfg.Servers[0], ""); err != nil {
 		t.Fatal(err)
 	}
@@ -308,6 +359,9 @@ func TestDeploymentModAndConfigEdits(t *testing.T) {
 	// Re-enabling the mod must recover the exact active content ID.
 	added = send(200, "stage", discarded.Revision, nil, add)
 	deployed := send(200, "apply", added.Revision, nil, nil)
+	if got := deployed.History[0].Files; len(got) != 1 || !strings.HasPrefix(got[0], "Accessory ") {
+		t.Fatal("unexpected changes in history", got)
+	}
 	hidden = send(200, "toggle", deployed.Revision, off, nil)
 	reverted := send(200, "toggle", hidden.Revision, on, nil)
 	if reverted.Staged != nil || reverted.Active.ID != deployed.Active.ID {

@@ -294,6 +294,10 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		if err := packs.Verify(releaseDir(dir, selected), selected); err != nil {
 			return err
 		}
+		var err error
+		if entry.Files, err = changes(dir, previous, selected); err != nil {
+			return err
+		}
 		entry.Targets = h.modeServers(d.mode)
 		idx.Active, idx.Staged = selected, ""
 		entry.Release, entry.Result = selected, "assigned"
@@ -334,6 +338,9 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 		}
 	}
 	log.Printf("actor=%s mode=%s deployment=%s release=%s targets=%v", entry.Actor, d.mode, entry.Action, entry.Release, entry.Targets)
+	if d.action != "init" {
+		h.prune(d.mode, dir, *idx)
+	}
 	return nil
 }
 

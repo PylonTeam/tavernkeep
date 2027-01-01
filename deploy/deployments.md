@@ -145,9 +145,9 @@ python deploy/deploy.py --ssh games deploy adventure
   deployment actions. Tavernkeep records website admin writes in SQLite.
 - The installed ID is recorded after synchronization. Until the first
   managed start it is unknown. A running version comes from the game probe.
-  Monitor disk usage. Previous snapshots, including discarded drafts,
-  remain on disk. Keep referenced releases and the instance's
-  `save/.pylon-backups/` copies for recovery. To recover manually, stage
-  the known-good files as a new release and deploy it. The rollback takes
-  effect on each server's next start. World and character files
+  Each deployment action keeps the last three deployed packages, the draft
+  and any package a server still has installed, and removes the rest.
+  Links in an instance's `save/.pylon-backups/` can then point to a removed
+  package. To go back, build the older commit or stage the known-good files
+  and deploy them. The rollback takes effect on each server's next start. World and character files
   are separate.
