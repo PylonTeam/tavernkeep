@@ -305,7 +305,15 @@ WHERE prototype = ?
 		return err
 	}
 
-	if queryMatchPlayerStmt, err = db.Prepare("SELECT id, name, team, reward, kills, deaths, winner, boss_damage FROM match_player WHERE match_id = ?"); err != nil {
+	// Sparse stats cannot store zero. Only infer it when the reporter explicitly
+	// tracked assists, leaving missing data in older reports nullable.
+	if queryMatchPlayerStmt, err = db.Prepare(`SELECT p.id, p.name, p.team, p.reward,
+			p.kills, p.deaths, p.winner, p.boss_damage,
+			COALESCE(a.value, CASE WHEN tracked.value = 'true' THEN 0 END)
+		FROM match_player p
+		LEFT JOIN match_player_stat a ON a.match_id = p.match_id AND a.id = p.id AND a.key = 'assists'
+		LEFT JOIN match_metric tracked ON tracked.match_id = p.match_id AND tracked.key = 'assists_tracked'
+		WHERE p.match_id = ?`); err != nil {
 		return err
 	}
 

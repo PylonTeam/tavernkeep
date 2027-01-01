@@ -72,8 +72,9 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 	isPvpa := m.GameMode == "pvpa"
 	isArenas := m.GameMode == "arenas"
 	isCtg := m.GameMode == "ctg"
+	isDuels := m.GameMode == "duels"
 
-	if !isPvpa && !isArenas && !isCtg {
+	if !isPvpa && !isArenas && !isCtg && !isDuels {
 		return fmt.Errorf("%w: %w: %s", ErrMalformedMatch, ErrUnsupportedGameMode, m.GameMode)
 	}
 
@@ -104,6 +105,14 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("%w: cannot provide player boss damage for this game mode", ErrMalformedMatch)
 		}
 
+		if isDuels {
+			_, hasBossDamageStat := p.Stats["boss_damage_dealt"]
+			_, hasBossDamageItemStat := p.ItemStats["boss_damage_dealt"]
+			if hasBossDamageStat || hasBossDamageItemStat {
+				return fmt.Errorf("%w: cannot provide boss damage stats for Duels", ErrMalformedMatch)
+			}
+		}
+
 		if !isCtg && p.GemCaptures != nil {
 			return fmt.Errorf("%w: cannot provide player gem captures for this game mode", ErrMalformedMatch)
 		}
@@ -120,6 +129,10 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 
 		if !isArenas && !isPvpa && t.BossDamage != nil {
 			return fmt.Errorf("%w: cannot provide team boss damage for this game mode", ErrMalformedMatch)
+		}
+
+		if isDuels && t.Bosses != nil {
+			return fmt.Errorf("%w: cannot provide team bosses for Duels", ErrMalformedMatch)
 		}
 
 		if !isCtg && t.GemCaptures != nil {
@@ -173,9 +186,13 @@ func queryMatch(ctx *queryMatchContext, m *CompletedMatch) error {
 	for playerRows.Next() {
 		var id uint64
 		var player Player
+		var assists *uint32
 
-		if err := playerRows.Scan(&id, &player.Name, &player.Team, &player.Reward, &player.Kills, &player.Deaths, &player.Winner, &player.BossDamage); err != nil {
+		if err := playerRows.Scan(&id, &player.Name, &player.Team, &player.Reward, &player.Kills, &player.Deaths, &player.Winner, &player.BossDamage, &assists); err != nil {
 			return fmt.Errorf("%w: %w", ErrDatabase, err)
+		}
+		if assists != nil {
+			player.Stats = map[string]uint32{"assists": *assists}
 		}
 
 		playerRoundRows, err := ctx.txQueryMatchPlayerRoundStmt.Query(m.ID, id)
@@ -546,6 +563,21 @@ func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (Complet
 	return mRes, nil
 }
 
+func matchAttachmentStem(gameMode string, matchID int64) string {
+	prefix := "Match"
+	switch gameMode {
+	case "pvpa":
+		prefix = "TPVPA"
+	case "arenas":
+		prefix = "Arenas"
+	case "ctg":
+		prefix = "CTG"
+	case "duels":
+		prefix = "Duels"
+	}
+	return fmt.Sprintf("%s-%d", prefix, matchID)
+}
+
 func recordMatchHandler(c *gin.Context) {
 	officialAny, hasOfficial := c.Get("official")
 	if !hasOfficial {
@@ -635,21 +667,7 @@ func recordMatchHandler(c *gin.Context) {
 		}
 		defer replay.Close()
 
-		var fileGameMode string
-		switch mRes.GameMode {
-		case "pvpa":
-			fileGameMode = "TPVPA"
-		case "ctg":
-			fileGameMode = "CTG"
-		case "arenas":
-			fileGameMode = "Arenas"
-		default:
-			c.Error(fmt.Errorf("%w: using provided game mode for replay file name (%s)", ErrUnsupportedGameMode, mRes.GameMode))
-			fileGameMode = mRes.GameMode
-		}
-
-		fileName := fmt.Sprintf("%s %d.reese", fileGameMode, mRes.ID)
-		fileKey := fmt.Sprintf("replay/%s", fileName)
+		fileKey := "replay/" + matchAttachmentStem(mRes.GameMode, mRes.ID) + ".reese"
 
 		// FIXME: nil context? BAD!!!
 		_, err = s3Client.PutObject(context.TODO(), &s3.PutObjectInput{
