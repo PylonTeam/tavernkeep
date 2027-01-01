@@ -197,7 +197,11 @@ See the [Linux setup and recovery guide](deploy/README.md).
 `GET /admin/deployments?mode=adventure` also accepts `arenas` or `duels`.
 Same web session and admin check as the Host tab. The response includes
 `mode`, `revision`, `canDeploy`, `active`, optional `staged`, `servers` and
-`history`. Each release lists its content ID, enabled mods with versions and
+`history`. The current assignment is `releaseNumber`. The `releases` array
+lists up to 20 assignments per mode, newest first. Each contains `number`,
+`at`, `actor`, `files`, `pack` and an optional `restoredFrom` number.
+An older imported entry may have no known actor or time.
+Each pack lists its content ID, enabled mods with versions and
 tModLoader hashes, and config filenames. Each server has an optional last
 `installed` release and a fresh `running` mod list when the game reports one.
 Compare the first 12 hex digits with the probe.
@@ -213,8 +217,11 @@ read returns the current deployment plus `config: {name, raw}`. Preserve the
 JSON text and upload edits as a file with `stage` and the reviewed revision.
 `apply` makes the draft the package for every server of the mode.
 Its history entry lists changed config filenames and mod versions,
-including additions and updates to disabled mods marked `off`.
-`discard` clears the draft. The response has the GET shape. Stale revisions
+including additions and updates to disabled mods marked `(disabled)`.
+`discard` clears the draft. For `restore`, send the positive decimal `number`
+of an earlier retained release. Apply or discard any draft first. Restoring
+verifies the package and assigns it a new number without changing worlds
+or characters. The response has the GET shape. Stale revisions
 return 409. Never automatically retry a write. No action restarts a game.
 See the [deployment guide](deploy/deployments.md) for privileges and limits.
 

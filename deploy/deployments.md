@@ -17,6 +17,8 @@ Running games keep their current mods.
   This requires an empty draft. Tavernkeep verifies the build and applies
   it automatically. If the package changes during the build, refresh and
   start a new one.
+- Open **Releases** to inspect an earlier pack or restore it. Finish or
+  discard any draft before restoring.
 
 ## From the command line
 
@@ -98,17 +100,20 @@ The controller keeps releases under `releases/<id>/` and records the last
 
 Before launch, the runner verifies the assigned package, links the server's
 `.tmod` files to it and writes local configs and `Mods/enabled.json`.
-`.pylon-installed` records the release. A failed installation blocks startup.
+`.pylon-installed` records the pack ID. A failed installation blocks startup.
 
-The controller keeps the three most recently assigned distinct releases
-(including the default), the draft and installed packages. A separate
-`recentAssignments` list in `index.json` preserves these assignments even
-after 50 draft edits. Reassigning an older release moves it to the front.
-For older indexes, the controller saves the default and any previous
-assignments it can recover from the last 50 actions on the next change.
-It cannot restore packages already removed.
+Release numbers start at 1 for each gamemode. The controller keeps the
+latest 20 releases, including the default. It also protects the draft
+and packs still installed on a server. Older installations start with the
+assignments recoverable from the index and the packs still on disk.
 
-The server's `.pylon-backups/` can contain links to
-releases that later expire. Keep a separate copy of the files you need
-for rollback. Stage and deploy those files or rebuild the earlier commit.
-The change applies on the next start.
+Back up each mode’s `index.json` and `releases/` together before upgrading.
+When the controller links defaults at startup or first reads an unnumbered
+index, it verifies the available assignments and persists their numbers.
+Keep that backup for rollback. An older controller can discard numbering
+on its next write.
+
+Restoring #17 while #20 is active creates #21 with the exact contents
+of #17. Both numbers refer to the same verified files. This restores mods,
+configs and the enabled list. Worlds and player data stay as they are.
+Keep an independent backup if you need a release beyond the last 20.

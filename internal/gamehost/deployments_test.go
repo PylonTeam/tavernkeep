@@ -125,6 +125,15 @@ func TestDeploymentUpload(t *testing.T) {
 		{"apply", map[string]string{"mode": "duels"}, nil, false},
 		{"apply", map[string]string{"enabled": "false"}, nil, false},
 		{"discard", map[string]string{"mod": ""}, nil, false},
+		{"restore", map[string]string{"number": "23"}, nil, true},
+		{"restore", nil, nil, false},
+		{"restore", map[string]string{"number": "0"}, nil, false},
+		{"restore", map[string]string{"number": "-1"}, nil, false},
+		{"restore", map[string]string{"number": "01"}, nil, false},
+		{"restore", map[string]string{"number": "1.5"}, nil, false},
+		{"restore", map[string]string{"number": "9223372036854775808"}, nil, false},
+		{"restore", map[string]string{"number": "1"}, map[string][]byte{"Tool.tmod": {1}}, false},
+		{"apply", map[string]string{"number": "1"}, nil, false},
 	} {
 		content, body := form(t, tc.action, "rev", tc.files, tc.fields)
 		r := httptest.NewRequest("POST", "/deployments", body)
@@ -304,51 +313,6 @@ func TestDeploymentLifecycle(t *testing.T) {
 	}
 }
 
-func TestLegacyReleaseAssignments(t *testing.T) {
-	dir := t.TempDir()
-	active, older, oldest := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
-	draft := strings.Repeat("d", 64)
-	history := make([]Audit, 50)
-	for i := range history {
-		history[i] = Audit{Result: "staged", Release: draft}
-	}
-	history[45] = Audit{Result: "assigned", Release: active}
-	history[46] = Audit{Result: "assigned", Release: "invalid"}
-	history[47] = Audit{Result: "assigned", Release: older}
-	history[48] = Audit{Result: "assigned", Release: active}
-	history[49] = Audit{Result: "assigned", Release: oldest}
-	data, err := json.Marshal(map[string]any{
-		"revision": "legacy", "active": active, "history": history,
-		"assigned": map[string]string{"adventure-1": older},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "index.json"), data, 0600); err != nil {
-		t.Fatal(err)
-	}
-	check := func(want ...string) releaseIndex {
-		t.Helper()
-		index, err := loadIndex(dir)
-		if err != nil || !slices.Equal(index.RecentAssignments, want) {
-			t.Fatalf("assignments = %v, want %v, error %v", index.RecentAssignments, want, err)
-		}
-		return index
-	}
-	index := check(active, older, oldest)
-	// This edit evicts the only audit entry for the oldest rollback.
-	index.Staged = draft
-	if err := index.save(dir, active, Audit{Result: "staged", Release: draft}); err != nil {
-		t.Fatal(err)
-	}
-	index = check(active, older, oldest)
-	index.Active, index.Staged = older, ""
-	if err := index.save(dir, active, Audit{Result: "assigned", Release: older}); err != nil {
-		t.Fatal(err)
-	}
-	check(older, active, oldest)
-}
-
 func TestOldPacksAreRemoved(t *testing.T) {
 	cfg, _, _, client := deploymentFixture(t)
 	const atlas = "AtlasGen_WorldConfig.json"
@@ -372,7 +336,7 @@ func TestOldPacksAreRemoved(t *testing.T) {
 	if err := installAssigned(cfg.PackRoot, cfg.Servers[0], ""); err != nil {
 		t.Fatal(err)
 	}
-	for n := range 5 {
+	for n := range 21 {
 		view = send("stage", view.Revision, width(4300+n))
 		view = send("apply", view.Revision, nil)
 		packs = append(packs, view.Active.ID)
@@ -387,7 +351,16 @@ func TestOldPacksAreRemoved(t *testing.T) {
 	if len(view.History) != 50 || slices.ContainsFunc(view.History, func(a Audit) bool { return a.Result == "assigned" }) {
 		t.Fatal("expected 50 draft actions in history")
 	}
-	want := map[string]bool{packs[0]: true, packs[3]: true, packs[4]: true, packs[5]: true, view.Staged.ID: true}
+	if view.ReleaseNumber != 22 || len(view.Releases) != 20 {
+		t.Fatal("draft edits changed release numbering", view.ReleaseNumber, len(view.Releases))
+	}
+	want := map[string]bool{packs[0]: true, view.Staged.ID: true}
+	for i, r := range view.Releases {
+		if r.Number != 22-i || r.Pack.ID != packs[21-i] {
+			t.Fatal("wrong pack retained", r)
+		}
+		want[r.Pack.ID] = true
+	}
 	dir := filepath.Join(cfg.PackRoot, "adventure", "releases")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -400,6 +373,14 @@ func TestOldPacksAreRemoved(t *testing.T) {
 	}
 	if len(entries) != 2*len(want) {
 		t.Fatalf("expected %d packs with a manifest, got %d entries", len(want), len(entries))
+	}
+	view = send("discard", view.Revision, nil)
+	// The installed copy outlives the restore window.
+	releaseRequest(t, client, 409, "restore", view.Revision, 1, nil)
+	restored := releaseRequest(t, client, 200, "restore", view.Revision, 3, nil)
+	if restored.ReleaseNumber != 23 || len(restored.Releases) != 20 || restored.Active.ID != packs[2] ||
+		restored.Releases[19].Number != 4 || releaseOverview(t, client).Releases[0].RestoredFrom != 3 {
+		t.Fatal("restoring the oldest retained release did not advance the window")
 	}
 }
 
@@ -432,12 +413,12 @@ func TestDeploymentHistoryChanges(t *testing.T) {
 	for _, tc := range []struct {
 		from, to, want string
 	}{
-		{empty, added, "Tool 1.0 off"},
-		{added, changed, "Tool 2.0 off"},
+		{empty, added, "Tool 1.0 (disabled)"},
+		{added, changed, "Tool 2.0 (disabled)"},
 		{changed, configured, config},
 		{legacy, configured, ""},
 		{enabled, empty, "Tool off"},
-		{enabled, changed, "Tool 2.0 off"},
+		{enabled, changed, "Tool 2.0 (disabled)"},
 	} {
 		got, err := changes(dir, tc.from, tc.to)
 		if err != nil || strings.Join(got, ",") != tc.want {

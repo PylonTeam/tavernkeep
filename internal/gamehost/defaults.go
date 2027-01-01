@@ -53,9 +53,11 @@ func (h *Host) LinkDefaults() {
 	if h.config.PackRoot == "" {
 		return
 	}
+	h.releases.Lock()
+	defer h.releases.Unlock()
 	for _, mode := range modes {
 		dir := filepath.Join(h.config.PackRoot, mode.Name)
-		idx, err := loadIndex(dir)
+		idx, err := deploymentIndex(dir)
 		if err == nil {
 			err = linkDefault(dir, idx.Active)
 		}

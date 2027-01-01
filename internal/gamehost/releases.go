@@ -23,24 +23,29 @@ type Dimensions struct {
 }
 
 type Audit struct {
-	At      int64    `json:"at"`
-	Actor   string   `json:"actor"`
-	Action  string   `json:"action"`
-	Result  string   `json:"result"`
-	Targets []string `json:"targets"`
-	Files   []string `json:"files,omitempty"`
-	Release string   `json:"release,omitempty"`
+	At           int64    `json:"at"`
+	Actor        string   `json:"actor"`
+	Action       string   `json:"action"`
+	Result       string   `json:"result"`
+	Targets      []string `json:"targets"`
+	Files        []string `json:"files,omitempty"`
+	Release      string   `json:"release,omitempty"`
+	Number       int      `json:"number,omitempty"`
+	RestoredFrom int      `json:"restoredFrom,omitempty"`
 }
 
 type Deployment struct {
-	Mode      string          `json:"mode"`
-	Revision  string          `json:"revision"`
-	Active    packs.Manifest  `json:"active"`
-	Staged    *packs.Manifest `json:"staged,omitempty"`
-	Servers   []ServerPack    `json:"servers"`
-	History   []Audit         `json:"history"`
-	CanDeploy bool            `json:"canDeploy"`
-	Config    *ModConfig      `json:"config,omitempty"`
+	BuildOnly     bool            `json:"buildOnly,omitempty"`
+	Mode          string          `json:"mode"`
+	Revision      string          `json:"revision"`
+	ReleaseNumber int             `json:"releaseNumber"`
+	Releases      []Release       `json:"releases"`
+	Active        packs.Manifest  `json:"active"`
+	Staged        *packs.Manifest `json:"staged,omitempty"`
+	Servers       []ServerPack    `json:"servers"`
+	History       []Audit         `json:"history"`
+	CanDeploy     bool            `json:"canDeploy"`
+	Config        *ModConfig      `json:"config,omitempty"`
 }
 
 // Config text is returned only for an explicit, revision-checked read.
@@ -59,26 +64,13 @@ type ServerPack struct {
 // One atomically replaced file commits the entire selection. Readers never
 // need the controller to be running, including during automatic recovery.
 type releaseIndex struct {
-	Revision          string   `json:"revision"`
-	Active            string   `json:"active"`
-	Staged            string   `json:"staged,omitempty"`
-	RecentAssignments []string `json:"recentAssignments"`
-	History           []Audit  `json:"history"`
-}
-
-// Keep the three most recently assigned distinct releases, newest first.
-// Reapplying an older release moves it to the front without using another slot.
-func (idx *releaseIndex) rememberActive() {
-	recent := []string{idx.Active}
-	for _, id := range idx.RecentAssignments {
-		if packs.ValidID(id) && !slices.Contains(recent, id) {
-			recent = append(recent, id)
-			if len(recent) == 3 {
-				break
-			}
-		}
-	}
-	idx.RecentAssignments = recent
+	Revision          string          `json:"revision"`
+	Active            string          `json:"active"`
+	Staged            string          `json:"staged,omitempty"`
+	ReleaseNumber     int             `json:"releaseNumber"`
+	Releases          []releaseRecord `json:"releases"`
+	RecentAssignments []string        `json:"recentAssignments,omitempty"` // Pre-numbering indexes only.
+	History           []Audit         `json:"history"`
 }
 
 func (idx *releaseIndex) selected() string {
@@ -103,16 +95,6 @@ func loadIndex(dir string) (releaseIndex, error) {
 		index.Staged != "" && !packs.ValidID(index.Staged) || index.Revision == "" {
 		return index, errors.New("invalid package index")
 	}
-	// Older indexes only have the newest 50 actions. Recover assignments
-	// before another draft edit can evict one from that history.
-	if index.RecentAssignments == nil {
-		for _, entry := range index.History {
-			if entry.Result == "assigned" {
-				index.RecentAssignments = append(index.RecentAssignments, entry.Release)
-			}
-		}
-	}
-	index.rememberActive()
 	return index, nil
 }
 
@@ -121,7 +103,8 @@ func loadIndex(dir string) (releaseIndex, error) {
 func (idx *releaseIndex) save(dir, previous string, entry Audit) error {
 	idx.Revision = rand.Text()
 	if entry.Result == "assigned" {
-		idx.rememberActive()
+		idx.record(entry)
+		entry.Number = idx.ReleaseNumber
 	}
 	idx.History = append([]Audit{entry}, idx.History[:min(49, len(idx.History))]...)
 	data, err := json.Marshal(idx)
@@ -245,7 +228,14 @@ func manifest(dir, id string) (packs.Manifest, error) {
 	if !packs.ValidID(id) {
 		return m, errors.New("invalid package ID")
 	}
-	b, err := os.ReadFile(releaseDir(dir, id) + ".json")
+	path := releaseDir(dir, id)
+	if info, err := os.Lstat(path); err != nil || !info.IsDir() {
+		return m, errors.New("missing package directory")
+	}
+	if info, err := os.Lstat(path + ".json"); err != nil || !info.Mode().IsRegular() {
+		return m, errors.New("missing package manifest")
+	}
+	b, err := os.ReadFile(path + ".json")
 	if err != nil || json.Unmarshal(b, &m) != nil || m.ID != id {
 		return m, errors.New("cannot read the saved package manifest")
 	}
@@ -257,6 +247,21 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 	var err error
 	if view.Active, err = manifest(dir, index.Active); err != nil {
 		return view, err
+	}
+	view.ReleaseNumber = index.ReleaseNumber
+	for _, record := range index.Releases {
+		m := view.Active
+		if record.ID != index.Active {
+			m, err = manifest(dir, record.ID)
+			if err != nil {
+				// One lost historical pack must not hide the rest or shift numbers.
+				continue
+			}
+		}
+		view.Releases = append(view.Releases, Release{
+			Number: record.Number, At: record.At, Actor: record.Actor, Files: record.Files,
+			Pack: m, RestoredFrom: record.RestoredFrom,
+		})
 	}
 	if index.Staged != "" {
 		m, e := manifest(dir, index.Staged)
@@ -304,7 +309,7 @@ func changes(dir, from, to string) ([]string, error) {
 		if sameMod(old.Mods, m) {
 			list = append(list, m.Name+" off")
 		} else if !sameMod(old.Disabled, m) {
-			list = append(list, m.Name+" "+m.Version+" off")
+			list = append(list, m.Name+" "+m.Version+" (disabled)")
 		}
 	}
 	// Legacy manifests can omit disabled mods entirely.
@@ -314,10 +319,21 @@ func changes(dir, from, to string) ([]string, error) {
 			list = append(list, m.Name+" off")
 		}
 	}
+	for _, m := range old.Disabled {
+		if !slices.ContainsFunc(next.Mods, func(n packs.Mod) bool { return n.Name == m.Name }) &&
+			!slices.ContainsFunc(next.Disabled, func(n packs.Mod) bool { return n.Name == m.Name }) {
+			list = append(list, m.Name+" removed")
+		}
+	}
 	for _, name := range next.Configs {
 		// Older manifests list config names without hashes.
 		before, after := old.ConfigHashes[name], next.ConfigHashes[name]
 		if !slices.Contains(old.Configs, name) || before != "" && after != "" && before != after {
+			list = append(list, name)
+		}
+	}
+	for _, name := range old.Configs {
+		if !slices.Contains(next.Configs, name) {
 			list = append(list, name)
 		}
 	}
@@ -351,12 +367,12 @@ func keepInstalled(worlds, releases string, keep map[string]bool) error {
 	return nil
 }
 
-// Keep the last three applied packs, the draft and whatever a server still has
+// Keep the numbered releases, the draft and whatever a server still has
 // installed. A game keeps its pack until its next launch, so read its links too.
 func (h *Host) prune(mode, dir string, idx releaseIndex) {
 	keep := map[string]bool{}
-	for _, id := range idx.RecentAssignments {
-		keep[id] = true
+	for _, release := range idx.Releases {
+		keep[release.ID] = true
 	}
 	keep[idx.Active], keep[idx.Staged] = true, true
 	releases := filepath.Join(dir, "releases")

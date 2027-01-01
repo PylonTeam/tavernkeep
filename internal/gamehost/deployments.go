@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ type change struct {
 	files                          []string
 	edit                           packs.Edit
 	config                         string
+	number                         int
 }
 
 // Stream into a private directory. Use the raw filename so traversal attempts
@@ -33,10 +35,10 @@ func (d *change) read(r *http.Request) error {
 	if err != nil {
 		return errors.New("Expected a multipart upload.")
 	}
-	var mod, enabled string
+	var mod, enabled, number string
 	fields := map[string]*string{
 		"mode": &d.mode, "action": &d.action, "revision": &d.revision,
-		"mod": &mod, "enabled": &enabled, "name": &d.config,
+		"mod": &mod, "enabled": &enabled, "name": &d.config, "number": &number,
 	}
 	seen := map[string]bool{}
 	remaining := int64(packs.MaxUpload)
@@ -81,6 +83,15 @@ func (d *change) read(r *http.Request) error {
 		}
 		seen[key] = true
 		*fields[key] = string(v)
+	}
+	if d.action == "restore" {
+		n, err := strconv.Atoi(number)
+		if err != nil || n < 1 || strconv.Itoa(n) != number {
+			return errors.New("Choose a valid release number.")
+		}
+		d.number = n
+	} else if number != "" {
+		return errors.New("Unexpected release number.")
 	}
 	return d.validate(mod, enabled)
 }
@@ -169,7 +180,7 @@ func (h *Host) deployments(w http.ResponseWriter, r *http.Request) {
 	h.releases.Lock()
 	defer h.releases.Unlock()
 	dir := filepath.Join(h.config.PackRoot, d.mode)
-	index, err := loadIndex(dir)
+	index, err := deploymentIndex(dir)
 	if d.action == "init" {
 		if !errors.Is(err, errUnseeded) {
 			fail(409, errors.New("Gamemode is already configured or inaccessible."))
@@ -274,14 +285,22 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 			return errors.New("There is no staged package.")
 		}
 		entry.Release, entry.Result, idx.Staged = idx.Staged, "discarded", ""
-	case "apply":
-		if idx.Staged == "" {
-			return errors.New("Stage changes first.")
-		}
-		if err := packs.Verify(releaseDir(dir, selected), selected); err != nil {
-			return err
-		}
+	case "apply", "restore":
 		var err error
+		if d.action == "restore" {
+			selected, err = idx.restore(dir, d.mode, d.number)
+			if err != nil {
+				return err
+			}
+			entry.RestoredFrom = d.number
+		} else {
+			if idx.Staged == "" {
+				return errors.New("Stage changes first.")
+			}
+			if err := packs.Verify(releaseDir(dir, selected), selected); err != nil {
+				return err
+			}
+		}
 		if entry.Files, err = changes(dir, previous, selected); err != nil {
 			return err
 		}
@@ -289,7 +308,7 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 	default:
 		return errors.New("Unsupported deployment action.")
 	}
-	if d.action == "init" || d.action == "apply" {
+	if d.action == "init" || d.action == "apply" || d.action == "restore" {
 		entry.Targets = h.modeServers(d.mode)
 		if d.action == "init" && len(entry.Targets) == 0 {
 			return errors.New("No servers for this gamemode.")
