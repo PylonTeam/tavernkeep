@@ -27,6 +27,7 @@ pylon start <server>
 pylon stop <server>
 pylon restart <server>
 pylon logs <server>
+pylon console <server> <command> [args...]
 pylon worlds <server>
 pylon select <server> <world>
 pylon generate <server> <name>
@@ -39,6 +40,7 @@ var help = map[string]string{
 	"stop":       "pylon stop <server> [--yes]\nDisconnects players. --yes skips confirmation.\n",
 	"restart":    "pylon restart <server> [--yes]\nDisconnects players. --yes skips confirmation.\n",
 	"logs":       logsHelp,
+	"console":    consoleHelp,
 	"worlds":     "pylon worlds <server> [--ids]\n* marks the save used at startup. Times are in UTC.\nIDs appear when names repeat. Use --ids to always show them.\n",
 	"select":     "pylon select <server> <world>\nChoose a save by name while stopped. Use the ID from pylon worlds if several share a name.\n",
 	"generate":   generateHelp,
@@ -120,7 +122,12 @@ func (a app) run(ctx context.Context, args []string) error {
 		return err
 	}
 	cmd, args := args[0], args[1:]
-	if cmd == "help" || slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+	helpArgs := args
+	if cmd == "console" && len(args) > 2 {
+		// Once the command starts, any flags belong to the game.
+		helpArgs = args[:2]
+	}
+	if cmd == "help" || slices.Contains(helpArgs, "--help") || slices.Contains(helpArgs, "-h") {
 		if cmd == "help" {
 			if len(args) != 1 {
 				return errors.New("usage: pylon help [command]")
@@ -140,6 +147,7 @@ func (a app) run(ctx context.Context, args []string) error {
 	// Check the entire action before contacting the controller.
 	yes, showIDs := false, false
 	var options worldgen.Options
+	var line string
 	switch cmd {
 	case "status", "__complete":
 		if len(args) > 1 {
@@ -171,6 +179,14 @@ func (a app) run(ctx context.Context, args []string) error {
 		if len(args) < 1 {
 			return errors.New("usage: pylon logs <server>")
 		}
+	case "console":
+		if len(args) < 2 {
+			return errors.New("usage: pylon console <server> <command> [args...]")
+		}
+		line = strings.Join(args[1:], " ")
+		if err := gamehost.ValidateConsole(line); err != nil {
+			return err
+		}
 	case "completion":
 		return errors.New("usage: pylon completion bash")
 	default:
@@ -195,6 +211,8 @@ func (a app) run(ctx context.Context, args []string) error {
 	switch cmd {
 	case "logs":
 		return runLogs(ctx, s.ID, args[1:], a.out, a.errOut)
+	case "console":
+		return a.console(ctx, s, line)
 	case "status":
 		var probes map[server]probe
 		if useWebsiteProbe(*config, *socket) {

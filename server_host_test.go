@@ -60,6 +60,8 @@ func TestAdminHost(t *testing.T) {
 	}
 	for _, x := range []struct{ id, action, payload string }{
 		{"unknown", "host.read", "{}"}, {id, "host.console", "{}"}, {id, "host.read", `{"port":1234}`},
+		{id, "host.console", `{"revision":"r"}`}, {id, "host.console", `{"revision":"r","command":"admin Player"}`},
+		{id, "host.read", `{"command":"admin Player"}`},
 		{id, "host.start", "{}"}, {id, "host.stop", `{"world":"w","revision":"r"}`},
 		{id, "host.select", `{"revision":"r"}`}, {id, "host.generate", `{"revision":"r"}`},
 		{id, "host.delete", `{"revision":"r"}`},

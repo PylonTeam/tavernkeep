@@ -5,7 +5,7 @@ package cli
 const bashCompletion = `# bash completion for pylon
 _pylon() {
     local cur=${COMP_WORDS[COMP_CWORD]} i=1 cmd id option item
-    local -a global=() choices=() commands=(status start stop restart logs worlds select generate help)
+    local -a global=() choices=() commands=(status start stop restart logs console worlds select generate help)
     COMPREPLY=()
 
     while (( i < COMP_CWORD )); do
@@ -35,7 +35,7 @@ _pylon() {
         case $cmd in
             help) choices=("${commands[@]}" completion) ;;
             completion) choices=(bash) ;;
-            status|start|stop|restart|logs|worlds|select|generate)
+            status|start|stop|restart|logs|console|worlds|select|generate)
                 if [[ $cur == -* ]]; then
                     choices=(--help)
                 else

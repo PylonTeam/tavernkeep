@@ -49,6 +49,8 @@ class Controller:
             self.conflict = False
         if req.get("revision") != row["revision"]:
             return 409, {"error": "Server state changed. Refresh and try again."}
+        if action == "host.console":
+            return 200, row
         row["revision"] = f"revision-{len(self.calls)}"
         if action == "host.select":
             row["selected"] = req["world"]
@@ -91,7 +93,7 @@ def smoke(binary, root, socket, controller):
                         "launch": {"dir": str(worlds.parent), "executable": "/bin/false"}})
     config.write_text(json.dumps({"servers": servers}), encoding="utf-8")
 
-    def run(*args, ok=True, write=None, world=None, options=None, answer=None):
+    def run(*args, ok=True, write=None, world=None, options=None, answer=None, line=None):
         controller.calls.clear()
         revision = controller.status[GAME]["revision"]
         command = [binary, "--config", config, "--socket", socket, *args]
@@ -131,6 +133,8 @@ def smoke(binary, root, socket, controller):
                 change["world"] = world
             if options:
                 change["options"] = options
+            if line:
+                change["command"] = line
             expected.append(change)
         assert writes == expected, (args, writes, expected)
         return output
@@ -157,7 +161,8 @@ def smoke(binary, root, socket, controller):
     assert run("__complete").splitlines() == sorted(PORTS)
     assert run("__complete", GAME).splitlines() == ["Adventure_205", "Adventure_206"]
     help_text = run("help")
-    assert help_text == run("--help") and len(help_text.splitlines()) == 8 and "--" not in help_text
+    assert help_text == run("--help") and len(help_text.splitlines()) == 9 and "--" not in help_text
+    assert "admin" in run("help", "console") and not controller.calls
     assert "start" in run("start", "--help") and not controller.calls
     run("start", GAME, "--corruption", ok=False)
     assert not controller.calls
@@ -179,7 +184,12 @@ def smoke(binary, root, socket, controller):
     controller.conflict = True
     run("start", GAME, ok=False, write="start")
     assert controller.status[GAME]["state"] == "stopped"
+    run("console", GAME, "adminlist", ok=False)
     run("start", GAME, write="start")
+    output = run("console", GAME, "admin", "Player Name", write="console", line="admin Player Name")
+    assert f"pylon logs {GAME}" in output and "Player Name" not in output and len(controller.calls) == 2, output
+    run("console", GAME, "admin #3\nexit", ok=False)
+    assert not controller.calls
     run("select", GAME, FIRST, ok=False)
     run("stop", GAME, ok=False)
     run("restart", GAME, ok=False)

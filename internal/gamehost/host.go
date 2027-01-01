@@ -38,9 +38,10 @@ type Server struct {
 }
 
 type Request struct {
-	Server string `json:"server"`
-	Port   int    `json:"port"`
-	Action string `json:"action"`
+	Server  string `json:"server"`
+	Port    int    `json:"port"`
+	Action  string `json:"action"`
+	Command string `json:"command,omitempty"` // never decoded from website edits
 	Edit
 }
 
@@ -221,6 +222,9 @@ func (h *Host) Apply(r Request) (Status, error) {
 	if r.Action == ActionInfo && !r.ValidEdit() {
 		return Status{}, errors.New("Host information is read-only.")
 	}
+	if r.Action != ActionConsole && r.Command != "" {
+		return Status{}, errors.New("Unexpected console command.")
+	}
 	s.mu.Lock()
 	result, err := h.applyLocked(s, r)
 	limits := s.limits
@@ -270,7 +274,7 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		}
 		floor = h.noteAdventureWorlds(list)
 	}
-	allowUnavailable := r.ReadOnly() || r.Action == ActionStop
+	allowUnavailable := r.ReadOnly() || r.Action == ActionStop || r.Action == ActionConsole
 	// A new assignment invalidates open confirmations, including world size.
 	if !s.pending {
 		id, dir, err := assignedPack(h.config.PackRoot, s.config.ID)
@@ -348,6 +352,11 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 
 func (s *instance) apply(r Request, list []World) error {
 	switch r.Action {
+	case ActionConsole:
+		if r.World != "" || r.Options != nil {
+			return errors.New("Unexpected world settings for a console command.")
+		}
+		return s.sendConsole(r.Command)
 	case ActionStop, ActionRestart:
 		restart := r.Action == ActionRestart
 		if !CanStop(s.state, restart) {

@@ -14,7 +14,7 @@ func main() {
 	defer cancel()
 	if err := cli.Run(ctx, os.Args[1:]); err != nil {
 		if ctx.Err() != nil {
-			fmt.Fprintln(os.Stderr, "Interrupted. Check pylon status for any action already submitted.")
+			fmt.Fprintln(os.Stderr, "Interrupted. Check pylon status or pylon logs <server> before retrying.")
 			os.Exit(130)
 		}
 		fmt.Fprintln(os.Stderr, "pylon:", err)

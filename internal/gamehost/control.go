@@ -16,6 +16,8 @@ const (
 	ActionSelect   = "host.select"
 	ActionDelete   = "host.delete"
 	ActionGenerate = "host.generate"
+	// Available only on the private operator socket. Keep it out of ValidEdit.
+	ActionConsole = "host.console"
 )
 
 func (r Request) ReadOnly() bool {

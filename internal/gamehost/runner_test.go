@@ -127,6 +127,14 @@ func TestGameRunnerChild(t *testing.T) {
 	case "save":
 		// Exercise the real child stdout pipe and marker writer without tML.
 		os.Stdout.WriteString("Loading world data: 82%\n")
+	case "console":
+		os.Stdout.WriteString("Server started\n")
+		// Both commands and the final save must reach this same process.
+		want := worldgen.ConsoleInput("admin \"Test Player\"\nadminlist\n")
+		got := make([]byte, len(want))
+		if _, err := io.ReadFull(os.Stdin, got); err != nil || !bytes.Equal(got, want) {
+			os.Exit(96)
+		}
 	case "unexpected":
 		os.Exit(0)
 	case "crash":

@@ -77,10 +77,14 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 		return fmt.Errorf("game port %d is in use", s.config.Port)
 	}
 	id := os.Getenv("INVOCATION_ID")
+	ready := make(chan struct{}, 1)
 	output := &startupOutput{report: func(step startupStep) {
 		if id != "" {
 			// Progress is advisory. It must never prevent starting or saving.
 			_ = s.store(progressFile, id+" "+step.marker())
+			if step.stage == "ready" {
+				ready <- struct{}{}
+			}
 		}
 	}}
 	output.set("preparing", "")
@@ -121,21 +125,30 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 		}
 		done <- err
 	}()
-	select {
-	case err := <-done:
-		if err != nil {
-			return fmt.Errorf("%s exited unexpectedly: %w", s.config.ID, err)
+	closeConsole := func() {}
+	for {
+		select {
+		case <-ready:
+			if pipe, ok := input.(*os.File); ok {
+				closeConsole = s.startConsole(ctx, id, pipe)
+			}
+		case err := <-done:
+			closeConsole()
+			if err != nil {
+				return fmt.Errorf("%s exited unexpectedly: %w", s.config.ID, err)
+			}
+			return fmt.Errorf("%s exited unexpectedly", s.config.ID)
+		case <-ctx.Done():
+			closeConsole()
+			_, writeErr := input.Write(worldgen.ConsoleInput("exit\n"))
+			// Even a failed write must not release the world while tML is alive.
+			if err := <-done; err != nil {
+				return fmt.Errorf("stop %s: %w", s.config.ID, err)
+			}
+			if writeErr != nil {
+				return fmt.Errorf("request save and exit for %s: %w", s.config.ID, writeErr)
+			}
+			return nil
 		}
-		return fmt.Errorf("%s exited unexpectedly", s.config.ID)
-	case <-ctx.Done():
-		_, writeErr := input.Write(worldgen.ConsoleInput("exit\n"))
-		// Even a failed write must not release the world while tML is alive.
-		if err := <-done; err != nil {
-			return fmt.Errorf("stop %s: %w", s.config.ID, err)
-		}
-		if writeErr != nil {
-			return fmt.Errorf("request save and exit for %s: %w", s.config.ID, writeErr)
-		}
-		return nil
 	}
 }
