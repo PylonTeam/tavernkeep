@@ -45,8 +45,32 @@ ZIP into a temporary directory and copy the `.wld` and `.twld` into
 play on it, move the original ZIP to a separate backup folder first.
 The host won't overwrite an existing ZIP if the save has changed.
 
+### Migrating older saves
+
+Before generating a world after an upgrade, check `Worlds/PylonWorlds/` and
+the former `save/Worlds/` under each server directory. The host blocks
+generation if it finds an old world there. It never picks a version for you.
+
+1. Stop the game and back up the complete server directory, including hidden
+   files. Record which world was selected.
+2. Copy each `.wld` and its matching `.twld`, `.bak` and `.bak2` files directly
+   into `Worlds/`. Preserve dated backup ZIPs in `Worlds/Backups/`. Keep
+   conflicting versions separately until you have identified the right pair.
+   Never overwrite an existing file.
+3. Verify the copies against the originals. Move the old directories to your
+   backup storage. Run `pylon worlds <id> --ids`, then `pylon select <id> <world>`
+   to record the new ID. Confirm the selection before starting the game.
+
 ## Recovery
 
+- After an interrupted deletion or archive cleanup, restart the controller
+  with the game stopped. It restores files from `Worlds/.pylon-removing/`.
+  A conflict blocks use of the save. Back up both versions, check the host
+  journal and move the conflicting live copy to separate storage before
+  retrying recovery.
+- If ZIP publication failed after selection, check the selected world and
+  keep the old live saves. The next generation can reuse an identical ZIP.
+  If a save changed, preserve the old ZIP separately before retrying.
 - `Worlds/.pylon-desired` remembers starts and stops from **Host** or the
   CLI. It takes precedence over `autoStart` when the controller starts.
   A direct `systemctl stop` leaves that preference unchanged.

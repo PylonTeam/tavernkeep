@@ -81,6 +81,11 @@ type World struct {
 
 // Only list completed saves directly in the configured world directory.
 func worlds(dir string) ([]World, error) {
+	if _, err := os.Lstat(filepath.Join(dir, removing)); err == nil {
+		return nil, errInterruptedRemoval
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -118,15 +123,13 @@ func (s *instance) selectWorld(w World) error {
 
 var worldExtensions = [...]string{".wld", ".twld", ".wld.bak", ".twld.bak", ".wld.bak2", ".twld.bak2"}
 
-// Remove a world for good, including the .bak copies tModLoader keeps beside it.
+// Never remove the primary save until every sidecar has passed preflight.
 func deleteWorld(w World) error {
-	base := strings.TrimSuffix(w.file, ".wld")
-	for _, ext := range worldExtensions {
-		if err := os.Remove(base + ext); err != nil && !os.IsNotExist(err) {
-			return err
-		}
+	files, err := worldFiles(w.file)
+	if err != nil {
+		return err
 	}
-	return nil
+	return removeWorldFiles(context.Background(), filepath.Dir(w.file), files)
 }
 
 func (s *instance) store(key, value string) error {
@@ -184,10 +187,11 @@ func (s *instance) generate(options worldgen.Options) error {
 	}
 	// Keep the world lock, but allow progress reads while compressing. The
 	// old saves stay playable if archiving or publishing the new pair fails.
-	archived, err := s.archiveWorlds(options.Name)
+	archived, err := s.archiveWorlds(ctx, options.Name)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errArchive, err)
 	}
+	defer archived.discard()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -213,10 +217,13 @@ func (s *instance) generate(options worldgen.Options) error {
 	}
 	for _, w := range list {
 		if w.file == target+".wld" {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if err := s.selectWorld(w); err != nil {
 				return err
 			}
-			if err := archived.cleanup(); err != nil {
+			if err := archived.cleanup(ctx); err != nil {
 				return fmt.Errorf("%w: %w", errArchiveCleanup, err)
 			}
 			return nil
@@ -237,7 +244,7 @@ func (s *instance) runGeneration(options worldgen.Options, release func()) {
 	switch {
 	case errors.Is(err, errArchiveCleanup):
 		log.Printf("%s: %v", s.config.ID, err)
-		s.problem = "The new world is selected. Some archived files could not be removed from Worlds."
+		s.problem = "The new world is selected. Archiving the previous worlds did not finish. Check the host log before retrying."
 	case errors.Is(err, errArchive):
 		log.Printf("%s: %v", s.config.ID, err)
 		s.problem = "Could not archive the previous worlds. The previous selection is unchanged."

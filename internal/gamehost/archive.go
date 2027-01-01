@@ -3,6 +3,7 @@ package gamehost
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -59,8 +60,39 @@ func (s *instance) checkArchive(name string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.checkLegacyWorlds(); err != nil {
+		return err
+	}
 	if HasWorldName(list, name) {
 		return errors.New("A world with this name is already archived. Choose another name.")
+	}
+	return nil
+}
+
+// The picker and archive format both require flat saves. Do not silently
+// skip a legacy world or reuse its match number during an upgrade.
+func (s *instance) checkLegacyWorlds() error {
+	root := s.config.WorldDir
+	dirs := []string{filepath.Join(root, "PylonWorlds")}
+	if s.host.config.PackRoot != "" {
+		dirs = append(dirs, filepath.Join(filepath.Dir(root), "save", "Worlds"))
+	}
+	for _, dir := range dirs {
+		if _, err := os.Lstat(dir); os.IsNotExist(err) {
+			continue
+		}
+		if !realDirectory(dir) {
+			return errors.New("Cannot inspect legacy saves. Check the world directories before generation.")
+		}
+		err := filepath.WalkDir(dir, func(_ string, entry os.DirEntry, err error) error {
+			if err != nil || entry.Type()&os.ModeSymlink != 0 || strings.HasSuffix(entry.Name(), ".wld") {
+				return errors.New("Check legacy saves in " + filepath.Base(filepath.Dir(dir)) + "/" + filepath.Base(dir) + ". Move save pairs to Worlds and reselect the active world before generation.")
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -78,14 +110,27 @@ func (f archiveFile) unchanged() bool {
 	return err == nil && os.SameFile(info, f.info) && info.Size() == f.info.Size() && info.ModTime().Equal(f.info.ModTime())
 }
 
+type worldArchive struct {
+	archiveFile
+	temp string // Empty when a matching archive already exists.
+}
+
 type archivedWorlds struct {
-	archives, sources []archiveFile
+	archives []worldArchive
+	sources  []archiveFile
 }
 
 // The caller holds the slot's exclusive world lock from preflight through
 // selection and cleanup. Verify all archives before touching any live file.
-func (s *instance) archiveWorlds(next string) (archivedWorlds, error) {
-	var retired archivedWorlds
+func (s *instance) archiveWorlds(ctx context.Context, next string) (retired archivedWorlds, err error) {
+	defer func() {
+		if err != nil {
+			retired.discard()
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return retired, err
+	}
 	dir := s.archiveDir()
 	if dir == "" {
 		return retired, nil
@@ -115,6 +160,9 @@ func (s *instance) archiveWorlds(next string) (archivedWorlds, error) {
 		return retired, err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return retired, err
+		}
 		name, ok := strings.CutSuffix(entry.Name(), ".wld")
 		if !ok || name == "" {
 			continue
@@ -122,17 +170,9 @@ func (s *instance) archiveWorlds(next string) (archivedWorlds, error) {
 		if !entry.Type().IsRegular() || strings.Contains(name, `\`) || name == next {
 			return retired, fmt.Errorf("unsafe world %q", name)
 		}
-		var files []archiveFile
-		for _, ext := range worldExtensions {
-			path := filepath.Join(root, name+ext)
-			info, err := os.Lstat(path)
-			if os.IsNotExist(err) && ext != ".wld" {
-				continue
-			}
-			if err != nil || !info.Mode().IsRegular() || ext == ".wld" && info.Size() == 0 {
-				return retired, fmt.Errorf("unsafe or unavailable save %q", path)
-			}
-			files = append(files, archiveFile{path, info})
+		files, err := worldFiles(filepath.Join(root, entry.Name()))
+		if err != nil {
+			return retired, err
 		}
 		for _, backup := range backups {
 			date, ok := strings.CutSuffix(backup.Name(), "-"+name+".zip")
@@ -145,14 +185,14 @@ func (s *instance) archiveWorlds(next string) (archivedWorlds, error) {
 			}
 			files = append(files, archiveFile{filepath.Join(backupDir, backup.Name()), info})
 		}
-		archive := archiveFile{path: filepath.Join(dir, name+".zip")}
-		if err := archive.prepare(root, files); err != nil {
+		archive := worldArchive{archiveFile: archiveFile{path: filepath.Join(dir, name+".zip")}}
+		if err := archive.prepare(ctx, root, files); err != nil {
 			return retired, fmt.Errorf("%s: %w", archive.path, err)
 		}
 		retired.archives = append(retired.archives, archive)
 		retired.sources = append(retired.sources, files...)
 	}
-	return retired, syncDirectory(dir)
+	return retired, ctx.Err()
 }
 
 func syncDirectory(dir string) error {
@@ -167,39 +207,67 @@ func syncDirectory(dir string) error {
 	return f.Sync()
 }
 
-// Only called after the selection marker has been replaced. A cleanup
-// failure leaves the new world selected and the verified archives intact.
-func (a archivedWorlds) cleanup() error {
+// A failed generation or selection must never reserve an old world's
+// archive name. It can still be played and changed before the next retry.
+func (a archivedWorlds) discard() {
+	for _, archive := range a.archives {
+		if archive.temp == "" {
+			continue
+		}
+		if info, err := os.Lstat(archive.temp); err == nil && os.SameFile(info, archive.info) {
+			os.Remove(archive.temp)
+		}
+	}
+}
+
+// Publish only after selection. Link without replacing anything, then
+// verify identities and sync the archive directory before retiring saves.
+func (a archivedWorlds) cleanup(ctx context.Context) error {
 	if len(a.sources) == 0 {
 		return nil
 	}
-	if err := syncDirectory(filepath.Dir(a.sources[0].path)); err != nil {
+	root := filepath.Dir(a.sources[0].path)
+	if err := syncDirectory(root); err != nil {
 		return err
 	}
-	for _, files := range [][]archiveFile{a.archives, a.sources} {
-		for _, f := range files {
-			if !f.unchanged() {
-				return fmt.Errorf("%s changed during archiving", f.path)
-			}
-		}
-	}
-	for _, f := range a.sources {
-		if err := os.Remove(f.path); err != nil {
+	for _, file := range a.sources {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if !file.unchanged() {
+			return fmt.Errorf("%s changed during archiving", file.path)
+		}
 	}
-	return nil
+	for _, archive := range a.archives {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if archive.temp != "" {
+			temp := archiveFile{archive.temp, archive.info}
+			if !temp.unchanged() {
+				return fmt.Errorf("%s changed before publication", archive.temp)
+			}
+			if err := os.Link(archive.temp, archive.path); err != nil {
+				return err
+			}
+		}
+		if !archive.unchanged() {
+			return fmt.Errorf("%s changed during archiving", archive.path)
+		}
+	}
+	if err := syncDirectory(filepath.Dir(a.archives[0].path)); err != nil {
+		return err
+	}
+	return removeWorldFiles(ctx, root, a.sources)
 }
 
-// Publish by linking, so even a concurrent writer cannot be overwritten.
-// A retry after a failed selection may reuse an exact, verified archive.
-func (a *archiveFile) prepare(root string, files []archiveFile) error {
+func (a *worldArchive) prepare(ctx context.Context, root string, files []archiveFile) error {
 	if info, err := os.Lstat(a.path); err == nil {
 		if !info.Mode().IsRegular() {
 			return errors.New("unsafe archive")
 		}
 		a.info = info
-		return verifyArchive(root, a.path, files)
+		return verifyArchive(ctx, root, a.path, files)
 	} else if !os.IsNotExist(err) {
 		return err
 	}
@@ -207,7 +275,11 @@ func (a *archiveFile) prepare(root string, files []archiveFile) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
+	defer func() {
+		if a.temp == "" {
+			os.Remove(tmp.Name())
+		}
+	}()
 	defer tmp.Close()
 	w := zip.NewWriter(tmp)
 	for _, file := range files {
@@ -227,7 +299,7 @@ func (a *archiveFile) prepare(root string, files []archiveFile) error {
 		if err != nil {
 			return err
 		}
-		if err := file.copyTo(out); err != nil {
+		if err := file.copyTo(ctx, out); err != nil {
 			return err
 		}
 	}
@@ -246,13 +318,28 @@ func (a *archiveFile) prepare(root string, files []archiveFile) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := verifyArchive(root, tmp.Name(), files); err != nil {
+	if err := verifyArchive(ctx, root, tmp.Name(), files); err != nil {
 		return err
 	}
-	return os.Link(tmp.Name(), a.path)
+	a.temp = tmp.Name()
+	return nil
 }
 
-func (f archiveFile) copyTo(out io.Writer) error {
+// Limit cancellation latency during both compression and read-back.
+// Wrapping the reader also avoids bypassing the check via os.File.WriteTo.
+type archiveReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (r archiveReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.r.Read(p)
+}
+
+func (f archiveFile) copyTo(ctx context.Context, out io.Writer) error {
 	if !f.unchanged() {
 		return fmt.Errorf("source changed: %s", f.path)
 	}
@@ -265,11 +352,11 @@ func (f archiveFile) copyTo(out io.Writer) error {
 	if err != nil || !os.SameFile(info, f.info) {
 		return fmt.Errorf("source changed: %s", f.path)
 	}
-	_, err = io.Copy(out, in)
+	_, err = io.Copy(out, archiveReader{ctx, in})
 	return err
 }
 
-func verifyArchive(root, path string, files []archiveFile) error {
+func verifyArchive(ctx context.Context, root, path string, files []archiveFile) error {
 	r, err := zip.OpenReader(path)
 	if err != nil {
 		return err
@@ -297,12 +384,12 @@ func verifyArchive(root, path string, files []archiveFile) error {
 			return err
 		}
 		got, expected := sha256.New(), sha256.New()
-		_, err = io.Copy(got, in)
+		_, err = io.Copy(got, archiveReader{ctx, in})
 		in.Close()
 		if err != nil {
 			return err
 		}
-		if err := src.copyTo(expected); err != nil {
+		if err := src.copyTo(ctx, expected); err != nil {
 			return err
 		}
 		if !bytes.Equal(got.Sum(nil), expected.Sum(nil)) {

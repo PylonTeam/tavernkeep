@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 func readAtlasConfig(packDir string) ([]byte, error) {
@@ -98,17 +99,49 @@ func ForSelectedWorld(path string, data []byte) ([]byte, error) {
 	if err = decoder.Decode(&config); err != nil {
 		return nil, err
 	}
-	general, ok := config["General"].(map[string]any)
+	generalKey, err := atlasKey(config, "General")
+	if err != nil {
+		return nil, err
+	}
+	general, ok := config[generalKey].(map[string]any)
 	if !ok {
 		general = map[string]any{}
-		config["General"] = general
+		config[generalKey] = general
 	}
-	general["WorldWidth"], general["WorldHeight"] = world.Width, world.Height
+	for field, value := range map[string]int{"WorldWidth": int(world.Width), "WorldHeight": int(world.Height)} {
+		key, err := atlasKey(general, field)
+		if err != nil {
+			return nil, err
+		}
+		general[key] = value
+	}
 	out, err := json.MarshalIndent(config, "", "  ")
-	if err == nil {
-		_, _, err = atlasSize(out)
+	if err != nil {
+		return nil, err
+	}
+	w, h, err = atlasSize(out)
+	if err == nil && (w != int(world.Width) || h != int(world.Height)) {
+		return nil, errors.New("AtlasGen dimensions do not match the selected world")
 	}
 	return out, err
+}
+
+// Match encoding/json's case-insensitive struct lookup without adding a
+// second key that could shadow the override when AtlasGen loads the copy.
+func atlasKey(config map[string]any, field string) (string, error) {
+	var key string
+	for name := range config {
+		if strings.EqualFold(name, field) {
+			if key != "" {
+				return "", fmt.Errorf("ambiguous AtlasGen field %s", field)
+			}
+			key = name
+		}
+	}
+	if key == "" {
+		return field, nil
+	}
+	return key, nil
 }
 
 func enabledMods(dir string) ([]string, error) {

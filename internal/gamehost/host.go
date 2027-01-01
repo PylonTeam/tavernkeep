@@ -69,16 +69,17 @@ type Status struct {
 }
 
 type Host struct {
-	releases       sync.Mutex
-	adventureFloor atomic.Int64
-	unit           unitCommand
-	config         Config
-	servers        map[string]*instance
-	ctx            context.Context
-	cancel         context.CancelFunc
-	generating     chan struct{}
-	generate       func(context.Context, string, worldgen.Options, worldgen.Host, string, func(worldgen.Progress)) error
-	jobs           sync.WaitGroup
+	releases           sync.Mutex
+	adventureFloor     atomic.Int64
+	archiveScanPending atomic.Bool
+	unit               unitCommand
+	config             Config
+	servers            map[string]*instance
+	ctx                context.Context
+	cancel             context.CancelFunc
+	generating         chan struct{}
+	generate           func(context.Context, string, worldgen.Options, worldgen.Host, string, func(worldgen.Progress)) error
+	jobs               sync.WaitGroup
 }
 
 type instance struct {
@@ -127,12 +128,26 @@ func New(config Config) (*Host, error) {
 		if cfg.AllowGeneration && config.Generator == nil {
 			return nil, fmt.Errorf("missing generator for %q", cfg.ID)
 		}
+		// Only the controller performs recovery. The game runner already
+		// holds the world lock and must refuse an incomplete save.
+		if _, err := os.Lstat(filepath.Join(s.config.WorldDir, removing)); err == nil {
+			if err := recoverWorldFiles(s.config.WorldDir); err != nil {
+				log.Printf("%s: recover interrupted world removal: %v", cfg.ID, err)
+			} else {
+				s, err = configuredInstance(cfg)
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
 		s.host = h
 		if ServerMode(cfg.ID) == "adventure" {
 			list, _ := worlds(s.config.WorldDir)
 			h.noteAdventureWorlds(list)
 			if archived, err := s.archivedWorlds(); err == nil {
 				h.noteAdventureWorlds(archived)
+			} else {
+				h.archiveScanPending.Store(true)
 			}
 		}
 		h.servers[cfg.ID], folders[s.config.WorldDir], ports[cfg.Port] = s, true, true
@@ -163,6 +178,9 @@ func configuredInstance(cfg Server) (*instance, error) {
 	list, err := worlds(cfg.WorldDir)
 	if err != nil {
 		s.problem = "The world directory is unavailable."
+		if errors.Is(err, errInterruptedRemoval) {
+			s.problem = err.Error()
+		}
 		return s, nil
 	}
 	saved, err := os.ReadFile(filepath.Join(cfg.WorldDir, selection))
@@ -255,6 +273,22 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	var floor int
 	adventure := ServerMode(s.config.ID) == "adventure"
 	if adventure {
+		// If the backup volume was offline at startup, include every
+		// slot's archived numbers once it returns, before naming a world.
+		if h.archiveScanPending.Load() && r.Action == ActionRead {
+			complete := true
+			for _, slot := range h.servers {
+				archived, err := slot.archivedWorlds()
+				if err != nil {
+					complete = false
+					continue
+				}
+				h.noteAdventureWorlds(archived)
+			}
+			if complete {
+				h.archiveScanPending.Store(false)
+			}
+		}
 		floor = h.noteAdventureWorlds(list)
 	}
 	allowUnavailable := r.ReadOnly() || r.Action == ActionStop
@@ -288,6 +322,9 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		// An unavailable directory must never prevent access to the
 		// supervisor's state or a request to stop an existing process.
 		if !allowUnavailable {
+			if errors.Is(scanErr, errInterruptedRemoval) {
+				return Status{}, errInterruptedRemoval
+			}
 			return Status{}, errors.New("The world directory is unavailable.")
 		}
 		list = []World{}
@@ -312,6 +349,9 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	if scanErr != nil {
 		result.CanGenerate = false
 		result.Problem = "The world directory is unavailable."
+		if errors.Is(scanErr, errInterruptedRemoval) {
+			result.Problem = errInterruptedRemoval.Error()
+		}
 	} else if packProblem != nil {
 		result.CanGenerate = false
 		// Generation settings do not prevent hosting an existing world. Never

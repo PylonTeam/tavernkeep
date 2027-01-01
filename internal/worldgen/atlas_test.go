@@ -124,6 +124,31 @@ func TestSelectedWorldOverridesOnlyLocalDimensions(t *testing.T) {
 	}
 }
 
+func TestSelectedWorldPreservesAtlasFieldCase(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "selected.wld")
+	put(t, path, string(sampleWorld()))
+	out, err := ForSelectedWorld(path, []byte(`{"general":{"worldWidth":4586,"WORLDHEIGHT":1286,"Count":9}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"general"`, `"worldWidth": 6400`, `"WORLDHEIGHT": 1800`, `"Count": 9`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("missing %s in %s", want, out)
+		}
+	}
+	if w, h, err := atlasSize(out); err != nil || w != 6400 || h != 1800 {
+		t.Fatal(w, h, err)
+	}
+	for _, ambiguous := range []string{
+		`{"General":{},"general":{"WorldWidth":4586}}`,
+		`{"General":{"WorldWidth":4586,"worldwidth":5000}}`,
+	} {
+		if _, err := ForSelectedWorld(path, []byte(ambiguous)); err == nil {
+			t.Fatal("rewrote ambiguous fields", ambiguous)
+		}
+	}
+}
+
 func TestAdventureCopyAndVerification(t *testing.T) {
 	pack, temp := testPackDir(t), testPackDir(t)
 	enabled := filepath.Join(pack, "Mods", "enabled.json")

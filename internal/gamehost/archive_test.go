@@ -227,6 +227,13 @@ func TestArchiveWaitsForGenerationAndSelection(t *testing.T) {
 	if failed.Problem == "" || failed.Selected != before.Selected || len(failed.Worlds) != 2 {
 		t.Fatal(failed)
 	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal("failed selection left a stale archive", entries, err)
+	}
+	// The operator may have played another match on the old save.
+	if err := os.WriteFile(filepath.Join(s.WorldDir, "Adventure_204.wld"), []byte("played again"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +268,7 @@ func TestArchiveReusesVerifiedZipAndProtectsChangedSources(t *testing.T) {
 		t.Fatal(err)
 	}
 	instance := h.servers[s.ID]
-	files, err := instance.archiveWorlds("New")
+	files, err := instance.archiveWorlds(t.Context(), "New")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,10 +279,10 @@ func TestArchiveReusesVerifiedZipAndProtectsChangedSources(t *testing.T) {
 	if err := os.Rename(path+".tmp", path); err != nil {
 		t.Fatal(err)
 	}
-	if err := files.cleanup(); err == nil {
+	if err := files.cleanup(t.Context()); err == nil {
 		t.Fatal("removed a changed source")
 	}
-	if _, err := instance.archiveWorlds("New"); err == nil {
+	if _, err := instance.archiveWorlds(t.Context(), "New"); err == nil {
 		t.Fatal("accepted a different save of the same size")
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != "modified" {
@@ -290,7 +297,7 @@ func TestArchiveRejectsSymlinks(t *testing.T) {
 		if err := os.Symlink(filepath.Join(s.WorldDir, "Adventure_204.wld"), path); err != nil {
 			t.Skip(err)
 		}
-		if _, err := instance.archiveWorlds("New"); err == nil {
+		if _, err := instance.archiveWorlds(t.Context(), "New"); err == nil {
 			t.Fatalf("accepted symlink %q", path)
 		}
 		if err := os.Remove(path); err != nil {
@@ -311,5 +318,144 @@ func TestArchiveIsOptInForAdventureOnly(t *testing.T) {
 	after := require(t, h, s.request("read", Status{}))
 	if after.Problem != "" || len(after.Worlds) != 2 || after.Selected == before.Selected {
 		t.Fatal(after)
+	}
+}
+
+type cancelArchiveWriter struct {
+	cancel context.CancelFunc
+}
+
+func (w cancelArchiveWriter) Write(b []byte) (int, error) {
+	w.cancel()
+	return len(b), nil
+}
+
+func TestArchiveCancellationAndLateCollision(t *testing.T) {
+	h, s, dir := archiveFixture(t)
+	path := filepath.Join(s.WorldDir, "Adventure_204.wld")
+	if err := os.WriteFile(path, make([]byte, 256<<10), 0600); err != nil {
+		t.Fatal(err)
+	}
+	files, err := worldFiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := files[0].copyTo(ctx, cancelArchiveWriter{cancel}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("copy ignored cancellation: %v", err)
+	}
+	instance := h.servers[s.ID]
+	if _, err := instance.archiveWorlds(ctx, "New"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("prepared archive after cancellation: %v", err)
+	}
+	archives, err := instance.archiveWorlds(t.Context(), "New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archives.discard()
+	if err := archives.cleanup(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cleanup ignored cancellation: %v", err)
+	}
+	archive := filepath.Join(dir, "Adventure_204.zip")
+	if _, err := os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatal("published despite cancellation")
+	}
+	if err := os.WriteFile(archive, []byte("other backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := archives.cleanup(t.Context()); err == nil {
+		t.Fatal("ignored concurrent archive publication")
+	}
+	if b, err := os.ReadFile(archive); err != nil || string(b) != "other backup" || !files[0].unchanged() {
+		t.Fatal("lost save or backup", string(b), err)
+	}
+}
+
+func TestArchiveRejectsUnmigratedSavesBeforeGeneration(t *testing.T) {
+	h, s, dir := archiveFixture(t)
+	legacy := filepath.Join(s.WorldDir, "PylonWorlds", "world-old")
+	if err := os.MkdirAll(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(legacy, "Adventure_203.wld")
+	if err := os.WriteFile(path, []byte("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := require(t, h, s.request("read", Status{}))
+	if _, err := h.Apply(adventureRequest(s, before, "Adventure_205")); err == nil || !strings.Contains(err.Error(), "PylonWorlds") {
+		t.Fatalf("silently skipped legacy saves: %v", err)
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+		t.Fatal(entries, err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != "legacy" {
+		t.Fatal(string(b), err)
+	}
+}
+
+func TestManagedGenerationChecksFormerSaveRoot(t *testing.T) {
+	h, s, _ := archiveFixture(t)
+	old := filepath.Join(filepath.Dir(s.WorldDir), "save", "Worlds")
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(old, "Old.wld"), []byte("legacy"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := require(t, h, s.request("read", Status{}))
+	if _, err := h.Apply(adventureRequest(s, before, "Adventure_205")); err == nil || !strings.Contains(err.Error(), "save/Worlds") {
+		t.Fatalf("missed old managed save root: %v", err)
+	}
+	if err := os.Rename(old, old+".safe"); err != nil {
+		t.Fatal(err)
+	}
+	require(t, h, adventureRequest(s, before, "Adventure_205"))
+	h.jobs.Wait()
+	if after := require(t, h, s.request("read", Status{})); after.Problem != "" || after.Selected == before.Selected {
+		t.Fatal(after)
+	}
+}
+
+func TestArchiveFailureDiscardsEarlierTemporaryFiles(t *testing.T) {
+	h, s, dir := archiveFixture(t)
+	if err := os.WriteFile(filepath.Join(s.WorldDir, "Z.wld"), []byte("another save"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "Z.zip"), []byte("different backup"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.servers[s.ID].archiveWorlds(t.Context(), "New"); err == nil {
+		t.Fatal("ignored second archive failure")
+	}
+	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 || entries[0].Name() != "Z.zip" {
+		t.Fatal("left temporary or published archives", entries, err)
+	}
+	if list, err := worlds(s.WorldDir); err != nil || len(list) != 2 {
+		t.Fatal("lost live worlds", list, err)
+	}
+}
+
+func TestArchiveReturnsAfterStartup(t *testing.T) {
+	h, _, dir := archiveFixture(t)
+	if err := os.Rename(dir, dir+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(h.config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restarted.Close()
+	stub(restarted)
+	other := h.config.Servers[0]
+	require(t, restarted, other.request("read", Status{}))
+	if err := os.WriteFile(filepath.Join(dir+".offline", "Adventure_999.zip"), []byte("existing"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(dir+".offline", dir); err != nil {
+		t.Fatal(err)
+	}
+	if status := require(t, restarted, other.request("read", Status{})); status.AdventureFloor != 1000 {
+		t.Fatalf("floor after archive came back = %d", status.AdventureFloor)
 	}
 }
