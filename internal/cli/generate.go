@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"slices"
 	"strings"
 
 	"resin/tavernkeep/internal/gamehost"
@@ -43,7 +42,7 @@ func (a app) generate(ctx context.Context, s server, o worldgen.Options, all []s
 	if err != nil {
 		return err
 	}
-	if st.State != "stopped" && st.State != "crashed" {
+	if !gamehost.IsStopped(st.State) {
 		return fmt.Errorf("%s is %s. Wait until it has stopped", s.ID, clean(st.State))
 	}
 	if !st.CanGenerate || st.Atlas == nil {
@@ -53,8 +52,7 @@ func (a app) generate(ctx context.Context, s server, o worldgen.Options, all []s
 		return fmt.Errorf("world generation is not available on %s", s.ID)
 	}
 	// ErkySSC keys characters by world name, so a reused name shares them.
-	sameName := func(w gamehost.World) bool { return w.Name == o.Name }
-	if slices.ContainsFunc(st.Worlds, sameName) {
+	if gamehost.HasWorldName(st.Worlds, o.Name) {
 		return fmt.Errorf("%s already has a world named %s. Choose another name", s.ID, o.Name)
 	}
 	// Match numbers are shared across Adventure servers. Check current saves
@@ -68,12 +66,12 @@ func (a app) generate(ctx context.Context, s server, o worldgen.Options, all []s
 			if err != nil {
 				return fmt.Errorf("cannot check worlds on %s: %w", other.ID, err)
 			}
-			if slices.ContainsFunc(status.Worlds, sameName) {
+			if gamehost.HasWorldName(status.Worlds, o.Name) {
 				return fmt.Errorf("%s already has a world named %s. Choose another name", other.ID, o.Name)
 			}
 		}
 	}
-	reply, err := a.send(ctx, gamehost.Request{Server: s.ID, Port: s.Port, Action: "host.generate",
+	reply, err := a.send(ctx, gamehost.Request{Server: s.ID, Port: s.Port, Action: gamehost.ActionGenerate,
 		Edit: gamehost.Edit{Revision: st.Revision, Options: &o}})
 	if errors.Is(err, gamehost.ErrUnavailable) {
 		return fmt.Errorf("%w Check pylon status %s before retrying", err, s.ID)

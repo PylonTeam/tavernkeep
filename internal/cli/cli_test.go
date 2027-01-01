@@ -123,6 +123,38 @@ func TestConfig(t *testing.T) {
 	}
 }
 
+func TestChangeStateChecks(t *testing.T) {
+	for _, tc := range []struct {
+		cmd, state string
+		allowed    bool
+	}{
+		{"start", "crashed", true},
+		{"start", "generating", false},
+		{"stop", "starting", true},
+		{"stop", "stopping", false},
+		{"restart", "starting", false},
+		{"restart", "running", true},
+	} {
+		var sent string
+		a := app{out: io.Discard, errOut: io.Discard, poll: time.Second}
+		a.send = func(_ context.Context, r gamehost.Request) (gamehost.Status, error) {
+			if r.Action == "host.read" {
+				return gamehost.Status{State: tc.state, Revision: "v1", Selected: "world"}, nil
+			}
+			sent = r.Action
+			state := "running"
+			if tc.cmd == "stop" {
+				state = "stopped"
+			}
+			return gamehost.Status{State: state, Selected: "world"}, nil
+		}
+		err := a.change(t.Context(), game, tc.cmd, "", true)
+		if tc.allowed && (err != nil || sent != "host."+tc.cmd) || !tc.allowed && (err == nil || sent != "") {
+			t.Errorf("%s while %s sent %q, error %v", tc.cmd, tc.state, sent, err)
+		}
+	}
+}
+
 func TestConfirmationAndLostWrite(t *testing.T) {
 	for _, tc := range []struct {
 		tty    bool

@@ -45,7 +45,7 @@ func (a app) change(ctx context.Context, s server, cmd, world string, yes bool) 
 	edit := gamehost.Edit{Revision: st.Revision}
 	switch cmd {
 	case "select", "start":
-		if st.State != "stopped" && st.State != "crashed" {
+		if !gamehost.IsStopped(st.State) {
 			return fmt.Errorf("%s is %s. Wait until it has stopped", s.ID, clean(st.State))
 		}
 		if cmd == "select" {
@@ -58,7 +58,7 @@ func (a app) change(ctx context.Context, s server, cmd, world string, yes bool) 
 			return fmt.Errorf("no world selected. Run pylon worlds %s", s.ID)
 		}
 	case "stop", "restart":
-		if st.State != "running" && !(cmd == "stop" && st.State == "starting") {
+		if !gamehost.CanStop(st.State, cmd == "restart") {
 			return fmt.Errorf("cannot %s %s while %s", cmd, s.ID, clean(st.State))
 		}
 		if confirm {

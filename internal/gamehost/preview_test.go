@@ -41,6 +41,12 @@ func TestPreviewSocket(t *testing.T) {
 		}
 	}
 	bad := r
+	bad.Sequence = 0
+	reject(bad, ErrUnavailable)
+	bad = r
+	bad.Revision = ""
+	reject(bad, ErrUnavailable)
+	bad = r
 	bad.Port++
 	reject(bad, ErrUnavailable)
 	bad = r

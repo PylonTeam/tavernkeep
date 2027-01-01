@@ -33,6 +33,32 @@ func TestWorldOptions(t *testing.T) {
 	}
 }
 
+func TestGenerateChecksOtherAdventureWorlds(t *testing.T) {
+	other := server{"adventure-4", 7776}
+	all := []server{game, {"duels-1", 7791}, other}
+	a := app{send: func(_ context.Context, r gamehost.Request) (gamehost.Status, error) {
+		if r.Action != "host.read" {
+			t.Fatalf("sent %s despite a duplicate Adventure name", r.Action)
+		}
+		switch r.Server {
+		case game.ID:
+			return gamehost.Status{State: "stopped", CanGenerate: true, Atlas: &gamehost.Dimensions{}}, nil
+		case other.ID:
+			return gamehost.Status{Worlds: []gamehost.World{{Name: "Adventure_208"}}}, nil
+		default:
+			t.Fatalf("checked unrelated server %s", r.Server)
+			return gamehost.Status{}, nil
+		}
+	}}
+	o, err := worldOptions([]string{game.ID, "Adventure_208"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.generate(t.Context(), game, o, all); err == nil || !strings.Contains(err.Error(), other.ID+" already has a world") {
+		t.Fatalf("expected duplicate on %s, got %v", other.ID, err)
+	}
+}
+
 func TestGenerate(t *testing.T) {
 	old := gamehost.World{ID: "old", Name: "Adventure_207"}
 	created := gamehost.World{ID: "new", Name: "Adventure_208"}

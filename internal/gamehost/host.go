@@ -202,24 +202,29 @@ func (s *instance) refresh() (*Health, error) {
 	return s.health(u, time.Now(), monotonicMicros()), nil
 }
 
+func (h *Host) server(id string, port int) *instance {
+	s := h.servers[id]
+	if s == nil || s.config.Port != port {
+		return nil
+	}
+	return s
+}
+
 func (h *Host) Apply(r Request) (Status, error) {
-	s := h.servers[r.Server]
-	if s == nil || r.Port != s.config.Port {
+	s := h.server(r.Server, r.Port)
+	if s == nil {
 		return Status{}, errors.New("This server is not configured on the Linux host.")
 	}
-	info := r.Action == "host.info"
-	if info {
-		if r.Edit != (Edit{}) {
-			return Status{}, errors.New("Host information is read-only.")
-		}
-		r.Action = "host.read"
+	// The socket historically ignores unused edit fields except on host.info.
+	if r.Action == ActionInfo && !r.ValidEdit() {
+		return Status{}, errors.New("Host information is read-only.")
 	}
 	s.mu.Lock()
 	result, err := h.applyLocked(s, r)
 	limits := s.limits
 	s.mu.Unlock()
 	// Reading devices and filesystems must not hold up lifecycle operations.
-	if info && err == nil {
+	if r.Action == ActionInfo && err == nil {
 		result.Specs = s.specs.get(s.config, h.config.PackRoot, limits)
 	}
 	return result, err
@@ -241,11 +246,12 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	if adventure {
 		floor = max(h.adventureFloor, worldFloor(list))
 	}
+	allowUnavailable := r.ReadOnly() || r.Action == ActionStop
 	// A new assignment invalidates open confirmations, including world size.
 	if !s.pending {
 		id, dir, err := assignedPack(h.config.PackRoot, s.config.ID)
 		packProblem = err
-		if err != nil && r.Action != "host.stop" && r.Action != "host.read" {
+		if err != nil && !allowUnavailable {
 			return Status{}, err
 		}
 		if err == nil && id != s.packID {
@@ -264,25 +270,25 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 			packProblem = err
 		}
 	}
-	if packProblem != nil && r.Action == "host.generate" {
+	if packProblem != nil && r.Action == ActionGenerate {
 		return Status{}, packProblem
 	}
 	if scanErr != nil {
 		// An unavailable directory must never prevent access to the
 		// supervisor's state or a request to stop an existing process.
-		if r.Action != "host.read" && r.Action != "host.stop" {
+		if !allowUnavailable {
 			return Status{}, errors.New("The world directory is unavailable.")
 		}
 		list = []World{}
 	}
-	if r.Action != "host.read" {
+	if !r.ReadOnly() {
 		if r.Revision != s.revision {
 			return Status{}, errors.New("Server state changed. Refresh and try again.")
 		}
 		if err := s.apply(r, list); err != nil {
 			return Status{}, err
 		}
-		if r.Action == "host.delete" {
+		if r.Action == ActionDelete {
 			list = slices.DeleteFunc(list, func(w World) bool { return w.ID == r.World })
 		}
 		health = nil
@@ -309,14 +315,15 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 
 func (s *instance) apply(r Request, list []World) error {
 	switch r.Action {
-	case "host.stop", "host.restart":
-		if s.state != "running" && !(s.state == "starting" && r.Action == "host.stop") {
+	case ActionStop, ActionRestart:
+		restart := r.Action == ActionRestart
+		if !CanStop(s.state, restart) {
 			return errors.New("The server is not running.")
 		}
-		s.requestStop(r.Action == "host.restart")
+		s.requestStop(restart)
 		return nil
-	case "host.start", "host.select", "host.delete", "host.generate":
-		if s.pending || (s.state != "stopped" && s.state != "crashed") {
+	case ActionStart, ActionSelect, ActionDelete, ActionGenerate:
+		if s.pending || !IsStopped(s.state) {
 			return errors.New("Wait until the server has stopped.")
 		}
 	default:
@@ -325,14 +332,14 @@ func (s *instance) apply(r Request, list []World) error {
 	if !s.portFree() {
 		return errors.New("The game port is already in use outside this host.")
 	}
-	if r.Action == "host.start" {
+	if r.Action == ActionStart {
 		return s.start(list)
 	}
 	release, err := lockWorld(s.config.WorldDir)
 	if err != nil {
 		return errors.New("The world is in use. Refresh and try again.")
 	}
-	if r.Action == "host.select" {
+	if r.Action == ActionSelect {
 		defer release()
 		for _, w := range list {
 			if r.World == w.ID {
@@ -345,7 +352,7 @@ func (s *instance) apply(r Request, list []World) error {
 		}
 		return errors.New("That world is no longer available.")
 	}
-	if r.Action == "host.delete" {
+	if r.Action == ActionDelete {
 		defer release()
 		if r.World == s.selected {
 			return errors.New("Select another world before deleting this one.")
@@ -367,15 +374,11 @@ func (s *instance) apply(r Request, list []World) error {
 		release()
 		return errors.New("World generation is not configured for this server.")
 	}
-	if err := worldgen.Validate(*r.Options); err != nil {
+	if err := ValidateGeneration(*r.Options, ServerMode(s.config.ID) == "adventure"); err != nil {
 		release()
-		return errors.New("Invalid world settings. Check the name, seed and options.")
+		return err
 	}
-	if (ServerMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
-		release()
-		return errors.New("The world size no longer matches the assigned package. Refresh and try again.")
-	}
-	if slices.ContainsFunc(list, func(w World) bool { return w.Name == r.Options.Name }) {
+	if HasWorldName(list, r.Options.Name) {
 		release()
 		return errors.New("A world with this name already exists. Choose another name.")
 	}

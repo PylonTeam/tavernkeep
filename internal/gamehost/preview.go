@@ -18,6 +18,10 @@ type PreviewRequest struct {
 	Sequence uint32 `json:"sequence"`
 }
 
+func (r PreviewRequest) ValidFrame() bool {
+	return r.Revision != "" && r.Sequence != 0
+}
+
 var ErrPreviewChanged = errors.New("world preview changed")
 
 // Each generation gets its own revision. Pair it with the frame number so a
@@ -37,12 +41,12 @@ func (s *instance) preview(r PreviewRequest) []byte {
 
 func (h *Host) servePreview(w http.ResponseWriter, dec *json.Decoder) {
 	var r PreviewRequest
-	if dec.Decode(&r) != nil || dec.Decode(new(any)) != io.EOF || r.Revision == "" || r.Sequence == 0 {
+	if dec.Decode(&r) != nil || dec.Decode(new(any)) != io.EOF || !r.ValidFrame() {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	s := h.servers[r.Server]
-	if s == nil || s.config.Port != r.Port {
+	s := h.server(r.Server, r.Port)
+	if s == nil {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}

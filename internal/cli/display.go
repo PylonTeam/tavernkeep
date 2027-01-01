@@ -184,7 +184,7 @@ func (a app) status(ctx context.Context, list []server, probes map[server]probe,
 			fresh = fresh && now.Sub(live.checkedAt) <= uptime
 		}
 		// A mode such as Duels may load a different world from the launch save.
-		if st.State == "stopped" || st.State == "crashed" {
+		if gamehost.IsStopped(st.State) {
 			world = selected(st)
 		} else if st.State == "running" && st.Stage == "" && fresh {
 			p = live.players

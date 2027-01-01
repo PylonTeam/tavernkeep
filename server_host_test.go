@@ -115,6 +115,69 @@ func TestAdminHost(t *testing.T) {
 	}
 }
 
+func TestHostEditPolicy(t *testing.T) {
+	f := newWebAuthFixture(t)
+	h := new(testHost)
+	registerServerHost(f.adminRoutes, f.auth, h)
+	admin := f.signIn(t, webAdminID)
+	for _, tc := range []struct {
+		action, payload string
+		status          int
+	}{
+		{"read", `{"revision":"old","world":"unused"}`, 200},
+		{"info", `{"revision":"old"}`, 400},
+		{"start", `{"revision":"r","options":{}}`, 400},
+		{"restart", `{"revision":"r","world":"w"}`, 400},
+		{"select", `{"revision":"r","world":"w","options":{}}`, 400},
+		{"generate", `{"revision":"r","world":"w","options":{}}`, 400},
+		{"delete", `{"world":"w"}`, 400},
+	} {
+		w := f.send(hostForm("duels-1", "host."+tc.action, tc.payload), admin, webOrigin)
+		if w.Code != tc.status {
+			t.Errorf("%s returned %d, want %d", tc.action, w.Code, tc.status)
+		}
+	}
+	var audits int
+	if err := f.db.QueryRow("SELECT count(*) FROM admin_events").Scan(&audits); err != nil || audits != 0 || len(h.calls) != 1 {
+		t.Fatalf("reads and rejected edits: %d audits, %d calls, %v", audits, len(h.calls), err)
+	}
+}
+
+func TestAdventurePreflight(t *testing.T) {
+	f := newWebAuthFixture(t)
+	st := gamehost.Status{Revision: "r", CanGenerate: true, Atlas: &gamehost.Dimensions{}}
+	h := &testHost{snapshot: &st}
+	registerServerHost(f.adminRoutes, f.auth, h)
+	admin := f.signIn(t, webAdminID)
+	const payload = `{"revision":"r","options":{"size":"atlas","difficulty":"classic","evil":"random"}}`
+	for _, tc := range []struct {
+		state, body string
+		code        int
+	}{
+		{"running", payload, 409},
+		{"stopped", strings.Replace(payload, `"r"`, `"stale"`, 1), 409},
+		{"stopped", strings.Replace(payload, "atlas", "small", 1), 400},
+		{"stopped", strings.Replace(payload, "random", "invalid", 1), 400},
+		{"crashed", payload, 200},
+	} {
+		st.State, h.calls = tc.state, nil
+		w := f.send(hostForm("adventure-1", "host.generate", tc.body), admin, webOrigin)
+		if w.Code != tc.code || len(h.calls) == 0 || h.calls[0].Action != "host.read" {
+			t.Fatalf("preflight %s: %d %v", tc.state, w.Code, h.calls)
+		}
+		if tc.code != 200 && len(h.calls) != 1 {
+			t.Fatal("sent a write after a failed preflight")
+		}
+	}
+	if len(h.calls) != 2 || h.calls[1].Options.Name != "Adventure_1" {
+		t.Fatalf("failed preflights consumed a number: %v", h.calls)
+	}
+	var failed int
+	if err := f.db.QueryRow("SELECT count(*) FROM admin_events WHERE action='host.generate' AND result='failed'").Scan(&failed); err != nil || failed != 4 {
+		t.Fatalf("failed attempts audited: %d, %v", failed, err)
+	}
+}
+
 func TestAdminHostProgress(t *testing.T) {
 	f := newWebAuthFixture(t)
 	h := &testHost{snapshot: &gamehost.Status{Revision: "r", State: "generating", Worlds: []gamehost.World{},

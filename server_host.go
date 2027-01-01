@@ -13,7 +13,6 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"resin/tavernkeep/internal/gamehost"
-	"resin/tavernkeep/internal/worldgen"
 )
 
 type hostClient interface {
@@ -22,6 +21,18 @@ type hostClient interface {
 
 type previewClient interface {
 	Preview(context.Context, gamehost.PreviewRequest) ([]byte, error)
+}
+
+func parseHostServer(c *gin.Context) *communityServer {
+	req := c.Request
+	req.Body = http.MaxBytesReader(c.Writer, req.Body, 8192)
+	if req.ParseForm() == nil {
+		if index, ok := serverIndexByID[req.PostForm.Get("id")]; ok {
+			return &communityServers[index]
+		}
+	}
+	c.AbortWithStatus(http.StatusBadRequest)
+	return nil
 }
 
 // Lifecycle and world operations must still work when Pylon is offline.
@@ -33,25 +44,21 @@ func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) 
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		req := c.Request
-		req.Body = http.MaxBytesReader(c.Writer, req.Body, 8192)
-		if req.ParseForm() != nil {
-			c.AbortWithStatus(http.StatusBadRequest)
+		server := parseHostServer(c)
+		if server == nil {
 			return
 		}
-		form := req.PostForm
-		index, known := serverIndexByID[form.Get("id")]
-		revision := form.Get("revision")
+		form := c.Request.PostForm
 		sequence, err := strconv.ParseUint(form.Get("sequence"), 10, 32)
+		preview := gamehost.PreviewRequest{
+			Server: server.ID, Port: server.Port, Revision: form.Get("revision"), Sequence: uint32(sequence),
+		}
 		if len(form) != 3 || len(form["id"]) != 1 || len(form["revision"]) != 1 || len(form["sequence"]) != 1 ||
-			!known || revision == "" || err != nil || sequence == 0 {
+			err != nil || !preview.ValidFrame() {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		server := communityServers[index]
-		frame, err := client.Preview(req.Context(), gamehost.PreviewRequest{
-			Server: server.ID, Port: server.Port, Revision: revision, Sequence: uint32(sequence),
-		})
+		frame, err := client.Preview(c.Request.Context(), preview)
 		if errors.Is(err, gamehost.ErrPreviewChanged) {
 			c.AbortWithStatus(http.StatusConflict)
 			return
@@ -68,19 +75,12 @@ func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) 
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Linux host controls are not configured."})
 			return
 		}
+		server := parseHostServer(c)
+		if server == nil {
+			return
+		}
 		req := c.Request
-		req.Body = http.MaxBytesReader(c.Writer, req.Body, 8192)
-		if req.ParseForm() != nil {
-			c.AbortWithStatus(http.StatusBadRequest)
-			return
-		}
 		form := req.PostForm
-		index, known := serverIndexByID[form.Get("id")]
-		if !known {
-			c.AbortWithStatus(http.StatusBadRequest)
-			return
-		}
-		server := communityServers[index]
 		cmd := gamehost.Request{Server: server.ID, Port: server.Port, Action: form.Get("action")}
 		adventure := server.Mode == "adventure"
 		payload := strings.TrimSpace(form.Get("payload"))
@@ -90,39 +90,28 @@ func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) 
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		needsWorld := cmd.Action == "host.select" || cmd.Action == "host.delete"
-		switch cmd.Action {
-		case "host.read":
-		case "host.info":
-			if cmd.Edit != (gamehost.Edit{}) {
-				c.AbortWithStatus(http.StatusBadRequest)
-				return
-			}
-		case "host.start", "host.stop", "host.restart", "host.select", "host.delete", "host.generate":
-			if cmd.Revision == "" || needsWorld != (cmd.World != "") || (cmd.Action == "host.generate") != (cmd.Options != nil) {
-				c.AbortWithStatus(http.StatusBadRequest)
-				return
-			}
-			defer auth.audit(c, cmd.Server, cmd.Action)
-		default:
+		if !cmd.ValidEdit() {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
+		if !cmd.ReadOnly() {
+			defer auth.audit(c, cmd.Server, cmd.Action)
+		}
 		var nextName string
-		if adventure && cmd.Action == "host.generate" && cmd.Options.Name == "" {
+		if adventure && cmd.Action == gamehost.ActionGenerate && cmd.Options.Name == "" {
 			// Check the revision and the floor across pre-existing world folders
 			// before committing a number. The host rechecks the revision on write.
-			current, err := host.Send(req.Context(), gamehost.Request{Server: cmd.Server, Port: cmd.Port, Action: "host.read"})
+			current, err := host.Send(req.Context(), gamehost.Request{Server: cmd.Server, Port: cmd.Port, Action: gamehost.ActionRead})
 			if err != nil {
 				c.JSON(503, gin.H{"error": "Could not read the Adventure host."})
 				return
 			}
-			if current.Revision != cmd.Revision || (current.State != "stopped" && current.State != "crashed") || !current.CanGenerate {
+			if current.Revision != cmd.Revision || !gamehost.IsStopped(current.State) || !current.CanGenerate {
 				c.JSON(409, gin.H{"error": "Server state changed. Refresh and try again."})
 				return
 			}
 			cmd.Options.Name = "Adventure_1" // Validate the other settings before reserving a number.
-			if worldgen.Validate(*cmd.Options) != nil || (current.Atlas != nil) != (cmd.Options.Size == "atlas") {
+			if gamehost.ValidateGeneration(*cmd.Options, current.Atlas != nil) != nil {
 				c.JSON(400, gin.H{"error": "Invalid world settings. Refresh and check the options."})
 				return
 			}
@@ -144,7 +133,7 @@ func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) 
 		}
 		// The creation form is hidden during generation. Avoid counting all
 		// Adventure matches again for every progress sample.
-		if adventure && status.State != "generating" && (cmd.Action == "host.read" || needsWorld) {
+		if adventure && status.State != "generating" && (cmd.Action == gamehost.ActionRead || cmd.NeedsWorld()) {
 			nextName, err = adventureName(req.Context(), auth.db, status.AdventureFloor, false)
 			if err != nil {
 				c.JSON(503, gin.H{"error": "Could not read the Adventure match count."})

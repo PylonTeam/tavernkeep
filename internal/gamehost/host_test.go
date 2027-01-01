@@ -106,6 +106,37 @@ func waitFor(t *testing.T, h *Host, s Server, state string) Status {
 	}
 }
 
+func TestHostControlChecks(t *testing.T) {
+	h, s := fixture(t)
+	unit := stub(h)
+	unit.state.state = "starting"
+	st := require(t, h, Request{Server: s.ID, Port: s.Port, Action: "host.read", Edit: Edit{Revision: "old"}})
+	// Target and revision checks take precedence over busy-state errors.
+	for _, tc := range []struct {
+		action, revision, message string
+	}{
+		{"info", "old", "Host information is read-only."},
+		{"restart", "old", "Server state changed. Refresh and try again."},
+		{"restart", st.Revision, "The server is not running."},
+		{"start", st.Revision, "Wait until the server has stopped."},
+		{"generate", st.Revision, "Wait until the server has stopped."},
+		{"unknown", st.Revision, "Unknown host action."},
+	} {
+		r := s.request(tc.action, Status{Revision: tc.revision})
+		if _, err := h.Apply(r); err == nil || err.Error() != tc.message {
+			t.Errorf("%s returned %v, want %q", tc.action, err, tc.message)
+		}
+	}
+	// A direct socket client may include unused known fields on writes.
+	stop := s.request("stop", st)
+	stop.World = "unused"
+	require(t, h, stop)
+	waitFor(t, h, s, "stopped")
+	if got := unit.operations(); got != "stop" {
+		t.Fatal(got)
+	}
+}
+
 func TestLifecycle(t *testing.T) {
 	h, s := fixture(t)
 	f := stub(h)

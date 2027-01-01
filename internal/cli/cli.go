@@ -220,5 +220,5 @@ func (a app) run(ctx context.Context, args []string) error {
 }
 
 func (a app) read(ctx context.Context, s server) (gamehost.Status, error) {
-	return a.send(ctx, gamehost.Request{Server: s.ID, Port: s.Port, Action: "host.read"})
+	return a.send(ctx, gamehost.Request{Server: s.ID, Port: s.Port, Action: gamehost.ActionRead})
 }
