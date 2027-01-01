@@ -91,8 +91,14 @@ the same port and key. No new game listener is needed. A missing worker
 times out after two seconds. A received command expires after five seconds
 from submission. Keep both host clocks synchronized. Writes log the admin
 SteamID, server ID, action and HTTP status without the command body.
-History records a timeout or cancellation as `failed` before dispatch
-and `unconfirmed` once the worker has received the command.
+
+Admins can check game writes in `GET /admin/manage/activity`. A command
+event's `result` is `accepted` when the worker confirms success, `failed`
+when the worker reports an error or the command never reached it, and
+`unconfirmed` when the request times out or is canceled after dispatch.
+For a grant or revoke, the target is `<server id>/<SteamID64>`. If the
+outcome is unconfirmed, refresh `inventory.read` and check the player's
+current `admin.world` flag before deciding whether to try again.
 
 ### Linux host controls (admins only)
 

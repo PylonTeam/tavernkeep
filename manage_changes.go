@@ -188,7 +188,7 @@ func (m manager) activity(c *gin.Context) {
 			FROM admin_change
 		UNION ALL
 		SELECT 0, id, at, actor, action, target, '', '', '',
-			CASE WHEN result='accepted' THEN 'accepted' ELSE 'failed' END, ''
+			CASE WHEN result IN ('accepted','unconfirmed') THEN result ELSE 'failed' END, ''
 			FROM admin_events
 	)
 	SELECT source, id, at, actor, action, target, before_json, after_json, reason, result, target_name

@@ -11,6 +11,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"resin/tavernkeep/internal/gamehost"
 )
@@ -176,6 +177,53 @@ func TestManageFailedAuditAndCancellation(t *testing.T) {
 	f.check(t, 1250, 0)
 	f.apply(t, gemPayload(1, 1250, "add", 250), 200)
 	f.check(t, 1500, 1)
+}
+
+func TestManageActivityTimedOutGrant(t *testing.T) {
+	f := newManageFixture(t)
+	officialAuthTestDatabase(t)
+	const action = "player.admin.grant"
+	const target = "adventure-1/" + webPlayerID
+	synctest.Test(t, func(t *testing.T) {
+		registerServerCommands(f.router, f.adminRoutes, f.auth)
+		form := url.Values{
+			"id": {"adventure-1"}, "action": {action},
+			"payload": {`{"steamId":"` + webPlayerID + `","connection":"0123456789ABCDEF0123456789ABCDEF"}`},
+		}
+		req := httptest.NewRequest("POST", apiOrigin+"/admin/command", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		reply := make(chan *httptest.ResponseRecorder, 1)
+		go func() { reply <- f.send(req, f.admin, webOrigin) }()
+
+		// Take the grant but omit the worker's reply. The game could have
+		// applied the change before the browser received its timeout.
+		poll := httptest.NewRequest("POST", apiOrigin+"/official/command?port=7777", nil)
+		poll.RemoteAddr = "127.0.0.1:8123"
+		poll.Header.Set("Authorization", "Bearer "+testLogKey)
+		var cmd serverCommand
+		if w := f.send(poll, nil, ""); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &cmd) != nil || cmd.Action != action {
+			t.Fatalf("worker received %d %s", w.Code, w.Body)
+		}
+		if w := <-reply; w.Code != http.StatusGatewayTimeout {
+			t.Fatalf("grant returned %d %s", w.Code, w.Body)
+		}
+	})
+	var page struct{ Events []manageEvent }
+	f.read(t, "/activity?action="+action+"&target="+url.QueryEscape(target), 200, &page)
+	if len(page.Events) != 1 || page.Events[0].Target != target || page.Events[0].Result != "unconfirmed" {
+		t.Fatalf("timed-out grant: %+v", page.Events)
+	}
+}
+
+func TestManageActivityRedactsUnknownResults(t *testing.T) {
+	f := newManageFixture(t)
+	arenasTestExec(t, f.db, `INSERT INTO admin_events(at,actor,action,target,result)
+		VALUES(1000,'alice','inventory.edit','server-1','private worker error')`)
+	var page struct{ Events []manageEvent }
+	f.read(t, "/activity", 200, &page)
+	if len(page.Events) != 1 || page.Events[0].Result != "failed" {
+		t.Fatalf("unexpected result: %+v", page.Events)
+	}
 }
 
 func TestManageActivity(t *testing.T) {
