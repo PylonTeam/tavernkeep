@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"resin/tavernkeep/internal/gamehost"
 	"strings"
 
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -133,15 +132,6 @@ func requireContentTypeJson(c *gin.Context) {
 	c.Next()
 }
 
-func requireContentTypeMultipartForm(c *gin.Context) {
-	if c.ContentType() != "multipart/form-data" {
-		c.AbortWithStatus(http.StatusUnsupportedMediaType)
-		return
-	}
-
-	c.Next()
-}
-
 func initS3() error {
 	ctx := context.Background()
 
@@ -234,41 +224,14 @@ func main() {
 		log.Println("legacy gem table exists -- those count will be actualized to profiles upon character upsert")
 	}
 
-	r := gin.New()
-	// Skip frequent live updates and private log cursors.
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world", "/live/v1/log", "/admin/server-log", "/official/command", "/official/command/result", "/admin/command"}}), gin.Recovery())
-
-	r.HandleMethodNotAllowed = true
-	r.SetTrustedProxies([]string{"127.0.0.1"})
-
-	// Keep Steam assertions, session cookies and private logs out of error reporting.
-	web := newWebAuth(db, "./secret/admin_steam_ids.txt")
-	web.register(r)
-	registerServerLogs(r, web)
-	registerServerCommands(r, web)
-	var host hostClient
-	if socket := os.Getenv("TAVERNKEEP_HOST_SOCKET"); socket != "" {
-		host = gamehost.NewClient(socket)
-	}
-	registerServerHost(r, web, host)
-	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
-	registerPrivateMatchReads(r, web)
-	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
-	registerLive(r, web)
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
-	const deployers = "./secret/deploy_steam_ids.txt"
-	registerDeployments(r, web, host, servers, deployers)
-	registerModBuilds(ctx, r, web, host, deployers, configuredBuilder())
 	servers.population, err = newPopulationHistory(db)
 	if err != nil {
 		log.Fatalf("initialize population history: %v", err)
 	}
 	go servers.monitor(ctx)
-	servers.population.register(r, web)
-	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
-	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
-	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 
+	var gameMiddleware gin.HandlersChain
 	// FIXME: how to include body content?
 	if dsn, hasDsn := os.LookupEnv("TAVERNKEEP_SENTRY_DSN"); hasDsn {
 		if err := sentry.Init(sentry.ClientOptions{
@@ -287,9 +250,30 @@ func main() {
 			log.Fatalln(fmt.Errorf("failed to initialize sentry: %w", err))
 		}
 
-		r.Use(sentrygin.New(sentrygin.Options{}))
-		r.Use(reportErrorsToSentry)
+		gameMiddleware = gin.HandlersChain{sentrygin.New(sentrygin.Options{}), reportErrorsToSentry}
 	}
+
+	r := newRouter(ctx, servers, gameMiddleware...)
+	if err := r.Run(":8080"); err != nil {
+		log.Fatalln(fmt.Errorf("unable to bind Gin engine to port 8080: %w", err))
+	}
+}
+
+func newRouter(ctx context.Context, servers *serverBrowser, gameMiddleware ...gin.HandlerFunc) *gin.Engine {
+	r := gin.New()
+	// Skip frequent live updates and private log cursors.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{
+		"/live/v1", "/live/v1/world", "/live/v1/log", "/admin/server-log",
+		"/official/command", "/official/command/result", "/admin/command",
+	}}), gin.Recovery())
+
+	r.HandleMethodNotAllowed = true
+	r.SetTrustedProxies([]string{"127.0.0.1"})
+
+	// Register Pylon before Sentry to keep Steam assertions, session cookies
+	// and private logs out of error reporting.
+	registerPylonRoutes(ctx, r, servers)
+	r.Use(gameMiddleware...)
 
 	r.GET("/shop/:v", corsPublic, requireVersionHandler, listProductsHandler)
 	r.POST("/shop/purchase/:v", requireVersionHandler, requireContentTypeJson, steamAuthTicketHandler, purchaseProductHandler)
@@ -311,7 +295,5 @@ func main() {
 	r.GET("/leaderboard/:v", corsPublic, requireVersionHandler, calcLeaderboardHandler)
 	r.GET("/stats/:v/summary", corsPublic, requireVersionHandler, statsSummaryHandler)
 
-	if err := r.Run(":8080"); err != nil {
-		log.Fatalln(fmt.Errorf("unable to bind Gin engine to port 8080: %w", err))
-	}
+	return r
 }

@@ -47,9 +47,7 @@ func registerServerLogs(r *gin.Engine, auth *webAuth) {
 	}
 	// The map and chat stream is public. Log bytes never enter its state.
 	r.PUT("/live/v1/log", officialAuthHandler, putServerLog(byPort))
-	logs := r.Group("/admin/server-log", func(c *gin.Context) {
-		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
+	logs := r.Group("/admin/server-log", privateHeaders, func(c *gin.Context) {
 		c.Header("Referrer-Policy", "no-referrer")
 	}, auth.requireAdmin)
 	logs.GET("", readServerLog(byID, false))

@@ -40,7 +40,7 @@ func hostForm(server, action, payload string) *http.Request {
 func TestAdminHost(t *testing.T) {
 	f := newWebAuthFixture(t)
 	h := new(testHost)
-	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), h)
+	registerServerHost(f.adminRoutes, f.auth, h)
 	admin, player := f.signIn(t, webAdminID), f.signIn(t, webPlayerID)
 	check := func(code int, actor *http.Cookie, origin, server, action, payload string) string {
 		t.Helper()
@@ -119,7 +119,7 @@ func TestAdminHostProgress(t *testing.T) {
 	f := newWebAuthFixture(t)
 	h := &testHost{snapshot: &gamehost.Status{Revision: "r", State: "generating", Worlds: []gamehost.World{},
 		Generation: &worldgen.Progress{Overall: 47.8, Current: 52.9, Message: "Making the world bloody", Evil: "crimson"}}}
-	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), h)
+	registerServerHost(f.adminRoutes, f.auth, h)
 	admin := f.signIn(t, webAdminID)
 	read := func() string {
 		w := f.send(hostForm("adventure-1", "host.read", "{}"), admin, webOrigin)
@@ -143,7 +143,7 @@ func TestAdminHostInfo(t *testing.T) {
 		Specs: []gamehost.SpecGroup{{Title: "System", Help: "System details.", Rows: []gamehost.SpecRow{
 			{Label: "Kernel", Value: "6.1", Help: "Linux version."},
 		}}}}}
-	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), h)
+	registerServerHost(f.adminRoutes, f.auth, h)
 	admin := f.signIn(t, webAdminID)
 	for _, c := range []struct {
 		cookie          *http.Cookie
@@ -171,7 +171,7 @@ func TestAdminHostInfo(t *testing.T) {
 
 func TestHostDisabled(t *testing.T) {
 	f := newWebAuthFixture(t)
-	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), nil)
+	registerServerHost(f.adminRoutes, f.auth, nil)
 	w := f.send(hostForm("adventure-1", "host.read", "{}"), f.signIn(t, webAdminID), webOrigin)
 	if w.Code != 503 {
 		t.Fatal(w.Code)

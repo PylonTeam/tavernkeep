@@ -92,7 +92,7 @@ func TestModBuildLifecycle(t *testing.T) {
 				service = nil
 			}
 			allow := filepath.Join(t.TempDir(), "deploy.txt")
-			registerModBuilds(t.Context(), f.router, newWebAuth(f.db, f.idsFile), host, allow, service)
+			registerModBuilds(t.Context(), f.adminRoutes, f.auth, host, allow, service)
 			admin, player := f.signIn(t, webAdminID), f.signIn(t, webPlayerID)
 			const base = "/admin/mod-builds"
 			const status = base + "?mode=adventure"

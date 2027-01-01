@@ -12,7 +12,6 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/gin-gonic/gin"
 )
 
 func TestPrivateMatchReads(t *testing.T) {
@@ -43,8 +42,7 @@ func TestPrivateMatchReads(t *testing.T) {
 	})
 
 	auth := newWebAuthFixture(t)
-	router := gin.New()
-	registerPrivateMatchReads(router, newWebAuth(auth.db, auth.idsFile))
+	registerPrivateMatchReads(auth.adminRoutes)
 	get := func(path, origin string, cookie *http.Cookie, want int) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest("GET", path, nil)
@@ -55,7 +53,7 @@ func TestPrivateMatchReads(t *testing.T) {
 			req.AddCookie(cookie)
 		}
 		w := httptest.NewRecorder()
-		router.ServeHTTP(w, req)
+		auth.router.ServeHTTP(w, req)
 		if w.Code != want {
 			t.Fatalf("GET %s: %d, want %d", path, w.Code, want)
 		}

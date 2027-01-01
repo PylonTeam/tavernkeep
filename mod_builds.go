@@ -73,13 +73,10 @@ func (b *modBuilds) operator(c *gin.Context) {
 	}
 }
 
-func registerModBuilds(ctx context.Context, r *gin.Engine, auth *webAuth, host hostClient, deployers string, builder modBuilder) {
+func registerModBuilds(ctx context.Context, admin *gin.RouterGroup, auth *webAuth, host hostClient, deployers string, builder modBuilder) {
 	client, _ := host.(deploymentClient)
 	b := &modBuilds{ctx: ctx, auth: auth, deployers: deployers, host: client, builder: builder, jobs: make(map[string]buildStatus)}
-	routes := r.Group("/admin/mod-builds", func(c *gin.Context) {
-		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-	}, auth.requireAdmin, b.operator)
+	routes := admin.Group("/mod-builds", b.operator)
 	routes.GET("/branches", b.branches)
 	routes.GET("/commits", b.commits)
 	routes.GET("", b.status)

@@ -35,11 +35,7 @@ func hostServer(id string) communityServer {
 
 // Lifecycle and world operations must still work when Pylon is offline.
 // Use the same signed-in admin policy but a separate local host transport.
-func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
-	admin := r.Group("/admin", func(c *gin.Context) {
-		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-	}, auth.requireAdmin)
+func registerServerHost(admin *gin.RouterGroup, auth *webAuth, host hostClient) {
 	admin.POST("/host-preview", func(c *gin.Context) {
 		client, ok := host.(previewClient)
 		if !ok {

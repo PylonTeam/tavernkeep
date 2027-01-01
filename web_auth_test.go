@@ -26,11 +26,13 @@ const (
 )
 
 type webAuthFixture struct {
-	db       *sql.DB
-	router   *gin.Engine
-	idsFile  string
-	endpoint string
-	asked    atomic.Int32
+	db          *sql.DB
+	router      *gin.Engine
+	auth        *webAuth
+	adminRoutes *gin.RouterGroup
+	idsFile     string
+	endpoint    string
+	asked       atomic.Int32
 }
 
 func newWebAuthFixture(t *testing.T) *webAuthFixture {
@@ -73,6 +75,8 @@ func (f *webAuthFixture) open(t *testing.T) {
 	auth.endpoint = f.endpoint
 	f.router = gin.New()
 	auth.register(f.router)
+	f.auth = auth
+	f.adminRoutes = auth.privateAdmin(f.router)
 	f.router.GET("/protected", auth.requireAdmin, func(c *gin.Context) { c.Status(http.StatusNoContent) })
 }
 

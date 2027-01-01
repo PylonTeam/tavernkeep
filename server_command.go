@@ -39,7 +39,7 @@ type commandReply struct {
 	Error string          `json:"error"`
 }
 
-func registerServerCommands(r *gin.Engine, auth *webAuth) {
+func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth) {
 	byPort := make(map[string]*serverCommands)
 	byID := make(map[string]*serverCommands)
 	for _, s := range communityServers {
@@ -50,11 +50,7 @@ func registerServerCommands(r *gin.Engine, auth *webAuth) {
 		ch := &serverCommands{mode: mode, inbox: make(chan *serverCommand), pending: make(map[string]chan commandReply)}
 		byPort[strconv.Itoa(s.Port)], byID[s.ID] = ch, ch
 	}
-	private := func(c *gin.Context) {
-		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-	}
-	r.POST("/admin/command", private, auth.requireAdmin, func(c *gin.Context) {
+	admin.POST("/command", func(c *gin.Context) {
 		req := c.Request
 		req.Body = http.MaxBytesReader(c.Writer, req.Body, 16<<10)
 		if req.ParseForm() != nil {
@@ -87,7 +83,7 @@ func registerServerCommands(r *gin.Engine, auth *webAuth) {
 		ch.submit(c, &serverCommand{ID: rand.Text(), Action: action, Payload: payload})
 	})
 
-	worker := r.Group("/official/command", private, officialAuthHandler, func(c *gin.Context) {
+	worker := r.Group("/official/command", privateHeaders, officialAuthHandler, func(c *gin.Context) {
 		// Only the community host runs these servers. A third-party official
 		// key alone must not receive inventory or game commands.
 		ip := c.ClientIP()

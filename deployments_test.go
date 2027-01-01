@@ -38,15 +38,14 @@ func (h *testDeploymentHost) Deploy(ctx context.Context, mode, actor, contentTyp
 
 func TestDeploymentAccess(t *testing.T) {
 	f := newWebAuthFixture(t)
-	auth := newWebAuth(f.db, f.idsFile)
 	h := new(testDeploymentHost)
 	allow := filepath.Join(t.TempDir(), "deploy.txt")
 	browser := &serverBrowser{}
 	for i := range 2 {
 		browser.rows = append(browser.rows, serverRow{communityServer: communityServer{ID: fmt.Sprintf("adventure-%d", i+1)}, State: "online", Stale: i > 0, CheckedAt: time.Now(), RequiredMods: []serverMod{{Name: "Pylon", Version: "1.4.9", Hash: "f378504e05ec"}}})
 	}
-	registerDeployments(f.router, auth, h, browser, allow)
-	registerServerHost(f.router, auth, h)
+	registerDeployments(f.adminRoutes, f.auth, h, browser, allow)
+	registerServerHost(f.adminRoutes, f.auth, h)
 	admin, player := f.signIn(t, webAdminID), f.signIn(t, webPlayerID)
 	call := func(want int, method, origin string, cookie *http.Cookie) gamehost.Deployment {
 		t.Helper()

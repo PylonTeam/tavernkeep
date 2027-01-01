@@ -68,7 +68,7 @@ func (b *serverBrowser) runningVersions(view *gamehost.Deployment) {
 	}
 }
 
-func registerDeployments(r *gin.Engine, auth *webAuth, host hostClient, servers *serverBrowser, deployers string) {
+func registerDeployments(admin *gin.RouterGroup, auth *webAuth, host hostClient, servers *serverBrowser, deployers string) {
 	endpoint := func(c *gin.Context) {
 		client, ok := host.(deploymentClient)
 		if !ok {
@@ -113,10 +113,6 @@ func registerDeployments(r *gin.Engine, auth *webAuth, host hostClient, servers 
 		}
 		c.JSON(http.StatusOK, view)
 	}
-	private := func(c *gin.Context) {
-		c.Header("Cache-Control", "private, no-store")
-		c.Header("X-Content-Type-Options", "nosniff")
-	}
-	r.GET("/admin/deployments", private, auth.requireAdmin, endpoint)
-	r.POST("/admin/deployments", private, auth.requireAdmin, endpoint)
+	admin.GET("/deployments", endpoint)
+	admin.POST("/deployments", endpoint)
 }

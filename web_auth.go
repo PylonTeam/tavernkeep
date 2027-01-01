@@ -283,6 +283,16 @@ func (a *webAuth) session(c *gin.Context) {
 	}
 }
 
+func privateHeaders(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+}
+
+// Set the headers before checking the session so refusals are private too.
+func (a *webAuth) privateAdmin(r *gin.Engine) *gin.RouterGroup {
+	return r.Group("/admin", privateHeaders, a.requireAdmin)
+}
+
 func (a *webAuth) requireAdmin(c *gin.Context) {
 	webCredentials(c)
 	if c.IsAborted() {

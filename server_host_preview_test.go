@@ -33,7 +33,7 @@ func TestAdminHostPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := &testPreviewHost{data: compressed.Bytes()}
-	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), h)
+	registerServerHost(f.adminRoutes, f.auth, h)
 	admin, player := f.signIn(t, webAdminID), f.signIn(t, webPlayerID)
 	read := func(code int, actor *http.Cookie, origin, form string) {
 		t.Helper()

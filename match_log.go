@@ -44,8 +44,7 @@ func matchLogID(c *gin.Context) (int64, bool) {
 // Never fetch a URL stored in an old match row. Resolve only the two known
 // object layouts in our own bucket, after requireAdmin checks the session.
 func matchLogDownloadHandler(c *gin.Context) {
-	c.Header("Cache-Control", "private, no-store")
-	c.Header("X-Content-Type-Options", "nosniff")
+	privateHeaders(c)
 	id, ok := matchLogID(c)
 	if !ok {
 		return

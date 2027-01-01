@@ -15,7 +15,7 @@ import (
 
 func TestServerCommandBridge(t *testing.T) {
 	f := newServerLogFixture(t)
-	registerServerCommands(f.router, newWebAuth(f.db, f.idsFile))
+	registerServerCommands(f.router, f.adminRoutes, f.auth)
 	player := f.signIn(t, webPlayerID)
 
 	send := func(id, action, payload, origin string, cookie *http.Cookie) *httptest.ResponseRecorder {
