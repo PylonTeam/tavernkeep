@@ -14,7 +14,6 @@ import (
 )
 
 const (
-	spectatorDelay   = 90 * time.Second
 	serverTTL        = 15 * time.Second
 	lastCountTTL     = 2 * time.Minute
 	publicGameHost   = "94.130.143.111"

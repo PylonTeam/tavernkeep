@@ -230,7 +230,9 @@ func main() {
 		log.Println("legacy gem table exists -- those count will be actualized to profiles upon character upsert")
 	}
 
-	r := gin.Default()
+	r := gin.New()
+	// Skip frequent live updates.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world"}}), gin.Recovery())
 
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
@@ -241,6 +243,7 @@ func main() {
 	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
 	registerPrivateMatchReads(r, web)
 	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
+	registerLive(r, web)
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
 	servers.population, err = newPopulationHistory(db)
 	if err != nil {
