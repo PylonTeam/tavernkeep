@@ -8,6 +8,13 @@ pragma busy_timeout = 5000;
 pragma synchronous = normal;
 pragma mmap_size = 30000000000;
 
+CREATE TABLE IF NOT EXISTS web_sessions (
+    token_hash BLOB PRIMARY KEY NOT NULL,
+    steam_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_web_sessions_expiry ON web_sessions(expires_at);
+
 CREATE TABLE IF NOT EXISTS profile (
     id TEXT NOT NULL,
     gems INTEGER NOT NULL DEFAULT 0,

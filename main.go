@@ -180,8 +180,6 @@ func requireVersionHandler(c *gin.Context) {
 	c.Next()
 }
 
-const webOrigin = "https://emyhrberg.github.io"
-
 func corsPublic(c *gin.Context) {
 	c.Header("Access-Control-Allow-Origin", webOrigin)
 
@@ -237,6 +235,9 @@ func main() {
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
 
+	// Keep Steam assertions and session cookies out of error reporting.
+	web := newWebAuth(db, "./secret/admin_steam_ids.txt")
+	web.register(r)
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
 
 	// FIXME: how to include body content?
