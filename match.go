@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/gin-gonic/gin"
@@ -447,6 +447,33 @@ func matchAttachmentStem(gameMode string, matchID int64) string {
 	return fmt.Sprintf("%s-%d", prefix, matchID)
 }
 
+// Call this without an open transaction. The database has one connection, so
+// holding it during an upload stalls every other request.
+func saveReplay(m CompletedMatch, header *multipart.FileHeader) (string, error) {
+	replay, err := header.Open()
+	if err != nil {
+		return "", err
+	}
+	defer replay.Close()
+
+	// Game servers stop waiting after 10 seconds. Finish the upload anyway.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	key := "replay/" + matchAttachmentStem(m.GameMode, m.ID) + ".reese"
+	// FIXME: put legal hold/lock
+	if _, err := s3Client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &s3ReplayBucket,
+		Key:    &key,
+		Body:   replay,
+		ACL:    types.ObjectCannedACLPublicRead,
+	}); err != nil {
+		return "", err
+	}
+	replayURL := (&url.URL{Scheme: "https", Host: s3Endpoint, Path: key}).String()
+	_, err = execUpdateMatchReplayStmt.ExecContext(ctx, replayURL, m.ID)
+	return replayURL, err
+}
+
 func recordMatchHandler(c *gin.Context) {
 	officialAny, hasOfficial := c.Get("official")
 	if !hasOfficial {
@@ -523,56 +550,6 @@ func recordMatchHandler(c *gin.Context) {
 		return
 	}
 
-	if replayHeader != nil {
-		txExecUpdateMatchReplayStmt := tx.Stmt(execUpdateMatchReplayStmt)
-		defer txExecUpdateMatchReplayStmt.Close()
-
-		replay, err := replayHeader.Open()
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-		defer replay.Close()
-
-		fileKey := "replay/" + matchAttachmentStem(mRes.GameMode, mRes.ID) + ".reese"
-
-		// FIXME: nil context? BAD!!!
-		_, err = s3Client.PutObject(context.TODO(), &s3.PutObjectInput{
-			Bucket: &s3ReplayBucket,
-			Key:    aws.String(fileKey),
-			Body:   replay,
-			ACL:    types.ObjectCannedACLPublicRead,
-		})
-
-		// FIXME: put legal hold/lock
-
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrReplaySave, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-
-		replayUrl := url.URL{
-			Scheme: "https",
-			Host:   s3Endpoint,
-			Path:   fileKey,
-		}
-
-		finalReplayUrl := replayUrl.String()
-
-		if _, err := txExecUpdateMatchReplayStmt.Exec(finalReplayUrl, mRes.ID); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-
-		mRes.ReplayUrl = &finalReplayUrl
-	}
-
 	if err := tx.Commit(); err != nil {
 		err = fmt.Errorf("%w: %w", ErrDatabase, err)
 		c.Error(err)
@@ -581,5 +558,14 @@ func recordMatchHandler(c *gin.Context) {
 	}
 
 	invalidateStatsSummary()
+	if replayHeader != nil {
+		// The match is already saved. A storage problem only costs it the replay.
+		if replayURL, err := saveReplay(mRes, replayHeader); err != nil {
+			log.Printf("Could not save the replay for match %d: %v", mRes.ID, err)
+			c.Error(fmt.Errorf("%w: %w", ErrReplaySave, err))
+		} else {
+			mRes.ReplayUrl = &replayURL
+		}
+	}
 	c.JSON(http.StatusCreated, mRes)
 }
