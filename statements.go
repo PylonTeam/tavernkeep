@@ -71,6 +71,12 @@ CREATE TABLE IF NOT EXISTS match (
 	CONSTRAINT start_end_unity_check CHECK (start <= end)
 );
 
+CREATE TABLE IF NOT EXISTS match_map_replay (
+	match_id INTEGER PRIMARY KEY REFERENCES match(id) ON DELETE CASCADE,
+	part_count INTEGER NOT NULL DEFAULT 1,
+	available_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS match_log_v2 (
 	match_id INTEGER NOT NULL PRIMARY KEY REFERENCES match(id),
 	sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
@@ -334,7 +340,8 @@ WHERE prototype = ?
 		return err
 	}
 	if queryMatchStmt, err = db.Prepare(`SELECT m.id, m.start, m.end, m.game_mode, m.recorded,
-		m.replay_url, m.official_identity_subject, m.boss, m.id IN (SELECT match_id FROM (` + logs + `))
+		m.replay_url, m.official_identity_subject, m.boss, m.id IN (SELECT match_id FROM (` + logs + `)),
+		EXISTS(SELECT 1 FROM match_map_replay WHERE match_id = m.id AND available_at <= unixepoch())
 		FROM match m
 		WHERE m.id` + selected + ` ORDER BY m.id`); err != nil {
 		return err

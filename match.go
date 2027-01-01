@@ -64,14 +64,16 @@ type Match struct {
 	// Arenas
 	Boss *int16 `json:"boss,omitempty"`
 
-	diagnostics []byte
+	diagnostics    []byte
+	mapReplayToken string
 }
 
 func (m *Match) UnmarshalJSON(b []byte) error {
 	type matchFields Match
 	body := struct {
 		*matchFields
-		Diagnostics json.RawMessage `json:"diagnostics"`
+		Diagnostics    json.RawMessage `json:"diagnostics"`
+		MapReplayToken string          `json:"mapReplayToken"`
 	}{matchFields: (*matchFields)(m)}
 	if err := json.Unmarshal(b, &body); err != nil {
 		return fmt.Errorf("%w: %w", ErrMalformedMatch, err)
@@ -153,6 +155,7 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 		}
 	}
 
+	m.mapReplayToken = body.MapReplayToken
 	m.diagnostics = canonicalMatchDiagnostics(body.Diagnostics, func(id uint64) bool {
 		_, ok := m.Players[id]
 		return ok
@@ -166,6 +169,7 @@ type CompletedMatch struct {
 	OfficialIdentity string    `json:"officialIdentity" binding:"required"`
 	ReplayUrl        *string   `json:"replayUrl,omitempty"`
 	HasLog           bool      `json:"hasLog,omitempty"`
+	HasMapReplay     bool      `json:"hasMapReplay,omitempty"`
 
 	Match
 }
@@ -173,7 +177,7 @@ type CompletedMatch struct {
 func scanMatch(rows *sql.Rows, m *CompletedMatch) error {
 	var start, end, recorded int64
 
-	if err := rows.Scan(&m.ID, &start, &end, &m.GameMode, &recorded, &m.ReplayUrl, &m.OfficialIdentity, &m.Boss, &m.HasLog); err != nil {
+	if err := rows.Scan(&m.ID, &start, &end, &m.GameMode, &recorded, &m.ReplayUrl, &m.OfficialIdentity, &m.Boss, &m.HasLog, &m.HasMapReplay); err != nil {
 		return fmt.Errorf("%w: %w", ErrDatabase, err)
 	}
 
@@ -593,6 +597,9 @@ func recordMatchHandler(c *gin.Context) {
 		return
 	}
 
+	if replayGUID.MatchString(m.mapReplayToken) {
+		publishMapReplay(mRes.ID, official, m.mapReplayToken, m.Start, m.End)
+	}
 	invalidateStatsSummary()
 	if steamAvatars != nil {
 		for id := range mRes.Players {

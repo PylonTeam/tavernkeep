@@ -209,6 +209,9 @@ func main() {
 		log.Fatalln(fmt.Errorf("failed to exec database schema: %w", err))
 	}
 
+	if err = ensureReplayPartCount(db); err != nil {
+		log.Fatalln(fmt.Errorf("failed to upgrade replay index: %w", err))
+	}
 	if err = prepareStatements(); err != nil {
 		log.Fatalln(fmt.Errorf("failed to prepare statements: %w", err))
 	}
