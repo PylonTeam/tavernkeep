@@ -1,0 +1,255 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+func serverTestRouter(b *serverBrowser) *gin.Engine {
+	r := gin.New()
+	r.GET("/servers/:v", corsPublic, requireVersionHandler, b.handle)
+	return r
+}
+
+func TestServersEndToEnd(t *testing.T) {
+	// A real local game socket supplies Pylon's status frames. The HTTP
+	// clients see one snapshot and cannot provide a dial target or Steam ID.
+	game, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer game.Close()
+	go func() {
+		conn, err := game.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		conn.SetDeadline(time.Now().Add(4 * time.Second))
+		if _, err := io.ReadFull(conn, make([]byte, 4+len(probeVersion)+len(populationTag))); err != nil {
+			return
+		}
+		data := append(statusCounts(4, 16), statusFrame(0, statusRoster())...)
+		data = append(data, statusIdentities(probeAccount, 0, probeAccount+1)...)
+		data = append(data, statusWorld("Düels_42")...)
+		conn.Write(append(data, probeWorldTime...))
+	}()
+
+	const avatar = "https://avatars.steamstatic.com/22_medium.jpg"
+	cache := newAvatarCache("test")
+	cache.entries[probeAccount] = avatarEntry{avatar, time.Now().Add(time.Hour)}
+	b := newServerBrowser("", cache)
+	var calls atomic.Int32
+	b.probe = func(ctx context.Context, address, version string) serverProbeResult {
+		calls.Add(1)
+		if version != probeVersion {
+			t.Errorf("unexpected network version %q", version)
+		}
+		switch address {
+		case "127.0.0.1:7791":
+			return probeServer(ctx, game.Addr().String(), version)
+		case "127.0.0.1:7777":
+			n, capacity := 0, 16
+			return serverProbeResult{State: "online", Players: &n, Capacity: &capacity, Details: &serverDetails{WorldName: "Adventure_24"}}
+		case "127.0.0.1:7780":
+			return serverProbeResult{State: "full"}
+		case "127.0.0.1:7778", "127.0.0.1:7779", "127.0.0.1:7776", "127.0.0.1:7781", "127.0.0.1:7792":
+			return serverProbeResult{State: "timeout"}
+		default:
+			t.Errorf("unexpected address %q", address)
+			return serverProbeResult{State: "unavailable"}
+		}
+	}
+	api := httptest.NewServer(serverTestRouter(b))
+	defer api.Close()
+	get := func(path string, data any) {
+		t.Helper()
+		res, err := api.Client().Get(api.URL + "/servers/v1" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 || res.Header.Get("Cache-Control") != "no-store" || res.Header.Get("Access-Control-Allow-Origin") != "https://emyhrberg.github.io" {
+			t.Fatalf("unexpected HTTP response: %s %v", res.Status, res.Header)
+		}
+		if err := json.NewDecoder(res.Body).Decode(data); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var list serverList
+	get("", &list)
+	if len(list.Servers) != 8 || list.OnlineServers != 3 || list.OnlinePlayers != 4 || list.CountedServers != 2 {
+		t.Fatalf("wrong server totals: %+v", list)
+	}
+	empty, full, duels := list.Servers[0], list.Servers[4], list.Servers[6]
+	if empty.WorldName != "Adventure_24" || duels.WorldName != "Düels_42" || full.WorldName != "" {
+		t.Fatal("only the reporting servers should have a world name")
+	}
+	if duels.WorldGeneratedAt != 1700000000123 || empty.WorldGeneratedAt != 0 || full.WorldGeneratedAt != 0 {
+		t.Fatal("only Duels supplied a generation time")
+	}
+	if empty.Players == nil || *empty.Players != 0 || empty.Match != nil || empty.ModeVerified != nil || full.Players != nil || full.State != "full" {
+		t.Fatalf("unexpected empty/full rows: %+v %+v", empty, full)
+	}
+	if duels.ID != "duels-1" || duels.Host != publicGameHost || duels.Port != 7791 || duels.Match == nil || duels.Match.StageID != "playing" || duels.Match.Clock != "elapsed" || duels.Match.Seconds != 713 || duels.ModeVerified == nil || !*duels.ModeVerified {
+		t.Fatalf("unexpected duels row: %+v", duels)
+	}
+	if len(duels.Match.Players) > 0 || len(duels.RequiredMods) > 0 || len(cache.pending) > 0 {
+		t.Fatal("list must not project rosters, enqueue avatars or include mods")
+	}
+
+	var row serverRow
+	get("?id=duels-1", &row)
+	if row.WorldName != duels.WorldName || row.WorldGeneratedAt != duels.WorldGeneratedAt {
+		t.Fatalf("world changed between list and detail: %q", row.WorldName)
+	}
+	if row.CheckedAt != duels.CheckedAt || len(row.RequiredMods) != 2 || row.RequiredMods[0].Hash != "aaaaaaaaaaaa" || row.Match == nil || len(row.Match.Players) != 3 {
+		t.Fatalf("unexpected detail: %+v", row)
+	}
+	players := row.Match.Players
+	if players[0].AvatarURL != avatar || players[0].SteamID != probeAccount || players[1].SteamID != 0 || players[2].Assists != 2 || players[2].SteamID != probeAccount+1 {
+		t.Fatalf("roster identities: %+v", players)
+	}
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if _, ok := cache.pending[probeAccount+1]; !ok || len(cache.pending) != 1 {
+		t.Fatalf("unexpected avatar lookups: %v", cache.pending)
+	}
+	if calls.Load() != 8 {
+		t.Fatalf("got %d upstream calls for list + detail", calls.Load())
+	}
+}
+
+func TestServerQueryIsClosed(t *testing.T) {
+	b := newServerBrowser("", nil)
+	var calls atomic.Int32
+	b.probe = func(context.Context, string, string) serverProbeResult { calls.Add(1); return serverProbeResult{} }
+	router := serverTestRouter(b)
+	for path, status := range map[string]int{
+		"/servers/v2": 400, "/servers/v1bogus": 400, "/servers/v1?id=": 400,
+		"/servers/v1?id=duels-1&id=arenas-2": 400, "/servers/v1?port=7777": 400,
+		"/servers/v1?id=duels-1&host=example.com": 400, "/servers/v1?id=adventure-1&steamId=777": 400,
+		"/servers/v1?id=elsewhere": 404, "/servers/v1?id=duels-1&bad=%xx": 400,
+	} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != status {
+			t.Errorf("%s returned %d, want %d", path, w.Code, status)
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatal("invalid queries triggered probes")
+	}
+}
+
+func TestServerCacheSharesRefreshAndBacksOff(t *testing.T) {
+	b := newServerBrowser("custom", nil)
+	var calls, active atomic.Int32
+	wait := make(chan struct{})
+	b.probe = func(ctx context.Context, addr, version string) serverProbeResult {
+		defer active.Add(-1)
+		if active.Add(1) > 4 {
+			t.Error("exceeded parallel probe limit")
+		}
+		calls.Add(1)
+		if version != "custom" {
+			t.Errorf("unconfigured version %q", version)
+		}
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			t.Error("shared probe canceled")
+		}
+		if strings.HasSuffix(addr, ":7778") {
+			return serverProbeResult{State: "refused"}
+		}
+		return serverProbeResult{State: "online"}
+	}
+
+	var wg sync.WaitGroup
+	for range 24 {
+		wg.Go(func() {
+			if len(b.snapshot(t.Context())) != 8 {
+				t.Error("missing shared snapshot")
+			}
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if b.snapshot(ctx) != nil {
+		t.Error("canceled caller received incomplete results")
+	}
+	close(wait)
+	wg.Wait()
+	if calls.Load() != 8 {
+		t.Fatalf("unexpected calls %d", calls.Load())
+	}
+
+	before := b.snapshot(t.Context())
+	b.expires = time.Time{}
+	after := b.snapshot(t.Context())
+	if calls.Load() != 15 || before[1].CheckedAt != after[1].CheckedAt {
+		t.Fatal("failed instance was probed again before retry")
+	}
+}
+
+func TestFailuresNeverRepeatMatchDetails(t *testing.T) {
+	server := communityServers[6]
+	now := time.Now()
+	n, cap := 5, 16
+	sample := serverProbeResult{State: "online", Players: &n, Capacity: &cap, Details: &serverDetails{Mods: []serverMod{{Name: "Duels"}}, Match: &serverMatch{StageID: "playing"}}}
+	sample.Details.WorldName = "Düels_42"
+	sample.Details.WorldGeneratedAt = now.Add(-time.Hour).UnixMilli()
+	row := checkedServer(server, serverRow{}, sample, now)
+	for _, state := range []string{"refused", "timeout", "incompatible", "unavailable", "full", "protected", "rejected"} {
+		t.Run(state, func(t *testing.T) {
+			result := serverProbeResult{State: state}
+			failed := checkedServer(server, row, result, now.Add(serverTTL))
+			if failed.WorldName != "" || failed.WorldGeneratedAt != 0 {
+				t.Fatal("unavailable server repeated stale world data")
+			}
+			stale := state != "full" && state != "protected" && state != "rejected"
+			if failed.Match != nil || failed.RequiredMods != nil || failed.ModeVerified != nil || failed.Stale != stale || (failed.Players != nil) != stale || *failed.LastSuccessAt != now {
+				t.Fatalf("bad failure handling: %+v", failed)
+			}
+			expired := checkedServer(server, failed, result, now.Add(lastCountTTL))
+			if expired.Players != nil || expired.Capacity != nil || expired.Stale {
+				t.Fatalf("expired population retained: %+v", expired)
+			}
+			recovered := checkedServer(server, expired, sample, now.Add(3*time.Minute))
+			if recovered.Stale || recovered.retryDelay != 0 || recovered.Match == nil {
+				t.Fatalf("failed recovery: %+v", recovered)
+			}
+		})
+	}
+	wrong := checkedServer(communityServers[0], serverRow{}, sample, now)
+	if wrong.ModeVerified == nil || *wrong.ModeVerified || wrong.Match != nil || *wrong.Players != 5 {
+		t.Fatalf("mismatched mode details: %+v", wrong)
+	}
+}
+
+func TestModComparisonUsesFullHashAndExactVersion(t *testing.T) {
+	rows := make([]serverRow, 4)
+	for i, version := range []string{"1.0", "1.0", "1.1", "1.0"} {
+		rows[i].RequiredMods = []serverMod{{Name: "Pylon", Version: version, Hash: fmt.Sprintf("%040x", i)}}
+	}
+	compareMods(rows)
+	for i, row := range rows {
+		if mod := row.RequiredMods[0]; mod.HashDiffers != (i != 2) || mod.Hash != "000000000000" {
+			t.Errorf("mod %d: %+v", i, mod)
+		}
+	}
+}

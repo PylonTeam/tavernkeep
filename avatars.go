@@ -62,7 +62,8 @@ func (a *avatarCache) signal() {
 	}
 }
 
-// Only call with IDs from public database rows or a just-committed match.
+// Only call with IDs from public database rows, a just-committed match,
+// or verified roster identities from the fixed community server registry.
 // If the queue is full a subsequent visit can retry without slowing this one.
 func (a *avatarCache) lookup(id uint64) string {
 	if a == nil || id == 0 {

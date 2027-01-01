@@ -241,7 +241,16 @@ func main() {
 	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
 	registerPrivateMatchReads(r, web)
 	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
+	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
+	servers.population, err = newPopulationHistory(db)
+	if err != nil {
+		log.Fatalf("initialize population history: %v", err)
+	}
+	go servers.monitor(ctx)
+	servers.population.register(r, web)
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
+	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
+	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 
 	// FIXME: how to include body content?
 	if dsn, hasDsn := os.LookupEnv("TAVERNKEEP_SENTRY_DSN"); hasDsn {

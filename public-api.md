@@ -1,4 +1,4 @@
-# Public matches and leaderboards
+# Public servers, matches and leaderboards
 
 Anonymous GET routes allow the GitHub Pages origin at
 `https://emyhrberg.github.io`. Local Vite development proxies only public reads.
@@ -64,7 +64,105 @@ A malformed ID returns 400. A match without diagnostics returns 404.
 A guest or Player receives 403. Responses are never cached. The former
 public query `GET /match/v1?diagnosticsFor=` returns 410.
 
-## Character portraits
+## Community servers
+
+`GET /servers/v1` returns the eight configured instances in `servers`.
+`onlineServers` counts online and full servers. `countedServers` counts
+fresh numeric replies. `onlinePlayers` is the sum of those replies only.
+A zero sum with no counted servers means population is unknown. Show
+partial coverage when a reachable server supplies no count.
+
+`GET /servers/v1?id=duels-1` returns one expanded row from that same
+snapshot. The fixed IDs are `adventure-1` through `adventure-4`,
+`arenas-1`, `arenas-2`, `duels-1` and `duels-2`. Unknown IDs return
+404. Empty or repeated IDs and other query parameters return 400.
+An example response from a population-only server looks like this.
+
+```json
+{
+  "id": "duels-1", "name": "Duels", "mode": "duels",
+  "host": "94.130.143.111", "port": 7791, "state": "online",
+  "players": 5, "capacity": 16, "stale": false,
+  "checkedAt": "2026-12-27T12:13:50Z",
+  "lastSuccessAt": "2026-12-27T12:13:50Z",
+  "responseMs": 4, "modeVerified": null, "match": null
+}
+```
+
+- `host` and `port` are the public TCP endpoint. `responseMs` measures
+  the API host's first game reply and can be null. `checkedAt` is the last
+  check. `lastSuccessAt` is the last online sample or null.
+- `worldName` is the loaded tModLoader world name when supplied by Pylon.
+  The optional `PylonStatus\x05` frame follows any roster IDs and contains
+  the UTF-8 byte length in one byte followed by the name.
+  When available, `worldGeneratedAt` gives its generation time in Unix
+  milliseconds. For a temporary arena this is when the server created
+  the session copy. The optional `PylonStatus\x06` frame follows the name
+  and contains one little-endian signed 64-bit timestamp.
+- `online` can have a null count on a legacy server. A full admission
+  rejection is `full` with unknown counts. Other states are `protected`,
+  `rejected`, `refused`, `timeout`, `incompatible` and `unavailable`. Keep
+  zero distinct from null. On probe failure, `stale` marks dated counts
+  for display only. Do not advance clocks or include stale counts in totals.
+- Detail reads can include `requiredMods` with name, version and a 12-digit
+  hash prefix. `hashDiffers: true` means the same name and version had
+  different full hashes on responding instances. This alone does not prove
+  incompatibility. `modeVerified` records whether the expected mode appears
+  in the manifest, or null without a manifest. A mismatch suppresses the
+  roster and match data.
+- `match` is nullable. When supplied it contains `stageId`, `isPlaying`,
+  `isPaused`, `seconds`, `clock`, `arenaName`, `bossType`, `redBossDamage`
+  and `blueBossDamage`. Hide negative seconds. Keep `snapshot` clocks
+  and paused clocks fixed. For `countdown` and `elapsed`, subtract or add
+  elapsed time since the match sample became visible, then correct on refresh.
+- Only a detail read may include `match.players`, a filtered scoreboard.
+  Occupancy is independent of its length. Players have `name`, `team`,
+  `kills`, `deaths`, `assists` and optional verified decimal `steamId`
+  and `avatarUrl`. Show statistics only during play and results. The
+  scoreboard does not expose authoritative team points or kit contents.
+
+The public list and detail keep the latest status, population, mods and world
+name. Match details, rosters, scores and timers use a snapshot at least
+90 seconds old. While the delay fills, `matchPending` is true and `match`
+is null. Advance the clock from `matchCheckedAt` plus `matchDelay` seconds.
+Website admins use the same GET requests under `/admin/servers/v1` with
+credentials for the current match and advance clocks from `checkedAt`.
+
+The handler uses loopback game ports from Pylon's built-in list. Keep
+`communityServers` aligned with `Common/MainMenu/ServerList/CommunityServers.cs`
+when ports change. Set `TAVERNKEEP_TML_NET_VERSION` on the API host if
+the game packs move beyond `tModLoader v2026.10.3.1!2026.10.3`.
+All readers share one background 15-second snapshot, with up to four
+parallel checks and a four-second overall deadline. Failed instances
+back off to 30 then 60 seconds. HTTP responses use `no-store`. Refresh
+visible pages about every 15 seconds and stop in the background.
+
+### Population history
+
+`GET /population/v1?id=duels-1&hours=24` returns `{id, hours, samples}`.
+Choose 24 hours (default) or 168 hours. Each sample has `at` (UTC minute
+start in Unix seconds) and `players` (a count, or null for a stale, offline
+or unmeasured server). A measured zero means the server was empty.
+The existing server monitor records one sample per minute in SQLite and
+keeps seven days. There is no backfill during downtime. Skip both null
+values and missing minutes when calculating averages.
+
+### Player activity (admins only)
+
+The public population response contains counts only. Website admins read
+`GET /admin/population/v1/activity?id=duels-1&hours=24` with credentials.
+The response contains `id`, `hours` and up to 100 `events`, newest first.
+The same 24-hour and 168-hour options apply. Each event has an opaque `id`,
+`at` in Unix milliseconds, `action` (`joined` or `left`), `name` and a decimal
+`steamId` string. Activity is private and retained in SQLite for seven days.
+
+Official game servers send individual events as JSON to
+`PUT /population/v1/activity?port=7777` using the official key. Retry the
+same event with the same 32-character lowercase hexadecimal ID. There is
+no backfill from rosters, population changes or log files. A process kill
+can leave a join without a matching leave.
+
+### Character portraits
 
 `GET /portraits/v1?ids=76561198000000001,76561198000000002` accepts up to
 100 comma-separated individual SteamID64s. The response maps decimal ID
@@ -127,8 +225,9 @@ An explicitly empty value disables avatar lookups. The existing game
 authentication key file remains required. Keep keys out of browser builds.
 
 One background worker warms up to 200 players from the last 100 matches,
-then queues only missing or expired profiles from recorded matches.
-It shares up to 512 pending IDs and retains up to 4,096
+then queues only missing or expired profiles from recorded matches and
+verified identities in community server scoreboards. It shares up to
+512 pending IDs and retains up to 4,096
 profiles. If the queue is full, a later read can retry. It calls
 [GetPlayerSummaries](https://partner.steamgames.com/doc/webapi/ISteamUser#GetPlayerSummaries)
 with up to 100 IDs per batch. Only the medium avatar URL is retained.
