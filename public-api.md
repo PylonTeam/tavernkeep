@@ -42,6 +42,33 @@ Use `webAuth.requireAdmin` on any admin endpoint. Removing an ID changes that
 user to Player without ending their session. Website roles are independent of
 in-game permissions and grant no database editor access.
 
+### Game and inventory controls (admins only)
+
+The website sends a credentialed form POST to `/admin/command` with a
+configured server `id`, an `action` and a JSON object in `payload`. The
+exact Pages origin, session and current admin list are checked on every
+request. Responses are private and uncached. The response is the new state
+or an error. A timeout after dispatch means the result is unknown. Refresh
+before deciding whether to repeat the operation.
+
+| Action | Accepted input |
+|---|---|
+| `game.read` | Empty object. Returns the active mode, stage, clock, enabled actions and settings. |
+| `game.control` | Current event, stage, revision and control, plus an integer value or previous setting where needed. PylonMatch validates against the active game. |
+| `inventory.read` | Optional SteamID64 string. Returns verified online players and the selected player's 58 carried slots. |
+| `inventory.edit` | SteamID64, connection identifier, slot, expected item and replacement type, stack and prefix. ErkySSC verifies the current item before syncing and saving. |
+| `message.send` | One line of plain text in `text`, up to 220 characters. Square brackets are reserved for game markup. The website sends one request per selected online server. |
+
+Pylon on an official dedicated server polls `POST /official/command?port=…`
+over HTTPS. The worker must present the official key and connect from the
+community host or loopback. Keep the reverse proxy's client IP forwarding
+configured. A poll waits up to five seconds. Pylon runs commands on the
+game thread and posts the ID and result to `/official/command/result` with
+the same port and key. No new game listener is needed. A missing worker
+times out after two seconds. A received command expires after five seconds
+from submission. Keep both host clocks synchronized. Writes log the admin
+SteamID, server ID, action and HTTP status without the command body.
+
 ### Browser map replays (admins only)
 
 An official server running updated Pylon and PylonMatch with `-live` sends

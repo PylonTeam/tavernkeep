@@ -17,6 +17,7 @@ const (
 	serverTTL        = 15 * time.Second
 	lastCountTTL     = 2 * time.Minute
 	publicGameHost   = "94.130.143.111"
+	publicGameHostV6 = "2a01:4f8:13b:2cdc::2"
 )
 
 type communityServer struct {
