@@ -45,8 +45,8 @@ func TestPlayerActivity(t *testing.T) {
 		Action: "left", Name: join.Name, SteamID: join.SteamID}
 	send("7791", "", join, 401)
 	send("7791", "unknown", join, 401)
-	send("9999", "fabricated-test-key", join, 404)
-	send("7791&port=7777", "fabricated-test-key", join, 400)
+	send("9999", testLogKey, join, 404)
+	send("7791&port=7777", testLogKey, join, 400)
 	for _, change := range []func(*playerEvent){
 		func(e *playerEvent) { e.Action = "spawned" },
 		func(e *playerEvent) { e.ID = "bad-id" },
@@ -57,16 +57,16 @@ func TestPlayerActivity(t *testing.T) {
 	} {
 		e := join
 		change(&e)
-		send("7791", "fabricated-test-key", e, 400)
+		send("7791", testLogKey, e, 400)
 	}
-	send("7791", "fabricated-test-key", left, 204)
-	send("7791", "fabricated-test-key", join, 204)
-	send("7791", "fabricated-test-key", join, 204) // Lost response retried.
-	send("7777", "fabricated-test-key", join, 204)
+	send("7791", testLogKey, left, 204)
+	send("7791", testLogKey, join, 204)
+	send("7791", testLogKey, join, 204) // Lost response retried.
+	send("7777", testLogKey, join, 204)
 	old := join
 	old.ID = strings.Repeat("c", 32)
 	old.At = now.Add(-25 * time.Hour).UnixMilli()
-	send("7791", "fabricated-test-key", old, 204)
+	send("7791", testLogKey, old, 204)
 
 	check := func(target string, want ...playerEvent) {
 		t.Helper()
@@ -98,7 +98,7 @@ func TestPlayerActivity(t *testing.T) {
 	for i := 1; i <= 105; i++ {
 		join.ID = fmt.Sprintf("%032x", i)
 		join.At = now.Add(time.Duration(i) * time.Millisecond).UnixMilli()
-		send("7791", "fabricated-test-key", join, 204)
+		send("7791", testLogKey, join, 204)
 	}
 	var page struct{ Events []playerEvent }
 	w := f.request("GET", read, admin, webOrigin)

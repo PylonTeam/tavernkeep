@@ -231,8 +231,8 @@ func main() {
 	}
 
 	r := gin.New()
-	// Skip frequent live updates.
-	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world"}}), gin.Recovery())
+	// Skip frequent live updates and private log cursors.
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipPaths: []string{"/live/v1", "/live/v1/world", "/live/v1/log", "/admin/server-log"}}), gin.Recovery())
 
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
@@ -240,6 +240,7 @@ func main() {
 	// Keep Steam assertions, session cookies and private logs out of error reporting.
 	web := newWebAuth(db, "./secret/admin_steam_ids.txt")
 	web.register(r)
+	registerServerLogs(r, web)
 	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
 	registerPrivateMatchReads(r, web)
 	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)

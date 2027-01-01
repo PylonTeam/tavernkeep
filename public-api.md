@@ -42,6 +42,40 @@ Use `webAuth.requireAdmin` on any admin endpoint. Removing an ID changes that
 user to Player without ending their session. Website roles are independent of
 in-game permissions and grant no database editor access.
 
+### Live server logs (admins only)
+
+On a dedicated server, Pylon uses `-official` and `-live` to send the file
+selected by tModLoader's `Logging.LogPath`. It uploads startup lines once and
+then sends new bytes about once per second, independently of map and chat.
+Tavernkeep keeps each active log in memory. After 20 seconds without a valid
+update the log expires. No additional service or database table is required.
+
+The sender uses its official bearer key for
+`PUT /live/v1/log?port=7791&run=<id>&offset=0&length=123`. The ID is a new
+32-character lowercase hex GUID for each file or replay. The body contains
+up to 256 KiB of raw bytes at that offset. Length is the current file size.
+Send an empty update at EOF every five seconds when idle. A 204 acknowledges
+the bytes, including an identical retry. A 409 asks for a fresh replay after
+a gap or restart. For files over 64 MiB begin the replay 4 MiB from EOF and
+add `&tail=1` to the first request. Ports come from the community server list.
+The first official key to upload owns that port while its log is active.
+
+Include website credentials on both GET requests below. Tavernkeep checks
+the session and admin file each time. A denied request returns 403. A server
+without an active, fully received log returns 404. The live log stays out of
+public map and chat events, request traces and browser caches.
+
+- `GET /admin/server-log?id=duels-1` returns the latest complete lines within
+  256 KiB as `{ "text": "...", "cursor": "...", "reset": true }`. Pass
+  `&cursor=...` on the next request. Append the new text unless `reset` is
+  true, in which case replace the entire view. Use a separate cursor per server.
+- `GET /admin/server-log/download?id=duels-1` downloads the current log up to
+  64 MiB. A larger file returns 413 and can still be followed in the live view.
+
+The viewer waits for each line to finish. The download preserves the exact
+file bytes, including any unfinished last line. Neither endpoint redacts
+credentials or player information. Treat downloaded logs as private.
+
 ### Archived match logs (admins only)
 
 The official match owner sends the original attachment to
