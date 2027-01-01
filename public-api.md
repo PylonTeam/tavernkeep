@@ -42,6 +42,28 @@ Use `webAuth.requireAdmin` on any admin endpoint. Removing an ID changes that
 user to Player without ending their session. Website roles are independent of
 in-game permissions and grant no database editor access.
 
+### Archived match logs (admins only)
+
+The official match owner sends the original attachment to
+`PUT /match-logs/v2/:id`. Tavernkeep stores it privately and reports
+`hasLog: true` in the match listing when available. It never gives
+the browser an object storage link. A signed-in admin can download the
+unmodified attachment with `GET /admin/match-logs/:id`. If a match has both
+formats, the tModLoader file takes precedence over the legacy transcript.
+
+Restrict anonymous bucket access to the public `replay/` prefix. All
+objects under `match-logs/`, including old `match-logs/v2/` attachments,
+must have private ACLs. Check that unauthenticated requests to previously
+shared links are denied and that Tavernkeep can still read the objects.
+
+### Match diagnostics (admins only)
+
+`GET /admin/match-diagnostics/:id` with website credentials returns one
+match's server performance, player ping, hardware and optional timeline.
+A malformed ID returns 400. A match without diagnostics returns 404.
+A guest or Player receives 403. Responses are never cached. The former
+public query `GET /match/v1?diagnosticsFor=` returns 410.
+
 ## Character portraits
 
 `GET /portraits/v1?ids=76561198000000001,76561198000000002` accepts up to

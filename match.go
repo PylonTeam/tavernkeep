@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -62,11 +63,17 @@ type Match struct {
 
 	// Arenas
 	Boss *int16 `json:"boss,omitempty"`
+
+	diagnostics []byte
 }
 
 func (m *Match) UnmarshalJSON(b []byte) error {
-	type aux Match
-	if err := json.Unmarshal(b, (*aux)(m)); err != nil {
+	type matchFields Match
+	body := struct {
+		*matchFields
+		Diagnostics json.RawMessage `json:"diagnostics"`
+	}{matchFields: (*matchFields)(m)}
+	if err := json.Unmarshal(b, &body); err != nil {
 		return fmt.Errorf("%w: %w", ErrMalformedMatch, err)
 	}
 
@@ -146,6 +153,10 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 		}
 	}
 
+	m.diagnostics = canonicalMatchDiagnostics(body.Diagnostics, func(id uint64) bool {
+		_, ok := m.Players[id]
+		return ok
+	})
 	return nil
 }
 
@@ -154,6 +165,7 @@ type CompletedMatch struct {
 	Recorded         time.Time `json:"recorded" binding:"required"`
 	OfficialIdentity string    `json:"officialIdentity" binding:"required"`
 	ReplayUrl        *string   `json:"replayUrl,omitempty"`
+	HasLog           bool      `json:"hasLog,omitempty"`
 
 	Match
 }
@@ -161,7 +173,7 @@ type CompletedMatch struct {
 func scanMatch(rows *sql.Rows, m *CompletedMatch) error {
 	var start, end, recorded int64
 
-	if err := rows.Scan(&m.ID, &start, &end, &m.GameMode, &recorded, &m.ReplayUrl, &m.OfficialIdentity, &m.Boss); err != nil {
+	if err := rows.Scan(&m.ID, &start, &end, &m.GameMode, &recorded, &m.ReplayUrl, &m.OfficialIdentity, &m.Boss, &m.HasLog); err != nil {
 		return fmt.Errorf("%w: %w", ErrDatabase, err)
 	}
 
@@ -174,6 +186,14 @@ func scanMatch(rows *sql.Rows, m *CompletedMatch) error {
 func getMatchHandler(c *gin.Context) {
 	if version := c.GetUint32("version"); version != 1 {
 		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+		return
+	}
+
+	// Diagnostics moved to an admin route. Do not answer an outdated page
+	// with the entire match history.
+	if c.Request.URL.Query().Has("diagnosticsFor") {
+		c.Header("Cache-Control", "no-store")
+		c.AbortWithStatus(http.StatusGone)
 		return
 	}
 
@@ -337,6 +357,10 @@ func loadMatches(ctx context.Context, mode *string, playerID *uint64) ([]Complet
 }
 
 func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (CompletedMatch, error) {
+	if _, reserved := m.Metrics[matchDiagnosticsMetric]; reserved {
+		m.Metrics = maps.Clone(m.Metrics)
+		delete(m.Metrics, matchDiagnosticsMetric)
+	}
 	mRes := CompletedMatch{Match: m, OfficialIdentity: official.Subject}
 
 	// FIXME: MORE CONTEXT!!
@@ -396,6 +420,11 @@ func recordMatchPayload(tx *sql.Tx, m Match, official OfficialIdentity) (Complet
 		}
 	}
 
+	if len(m.diagnostics) != 0 {
+		if _, err := txExecInsertMatchMetricStmt.Exec(mRes.ID, matchDiagnosticsMetric, string(m.diagnostics)); err != nil {
+			return CompletedMatch{}, fmt.Errorf("%w: insert match diagnostics: %w", ErrDatabase, err)
+		}
+	}
 	for key, value := range m.Metrics {
 		if _, err := txExecInsertMatchMetricStmt.Exec(mRes.ID, key, value); err != nil {
 			return CompletedMatch{}, fmt.Errorf("%w: %w", ErrDatabase, err)

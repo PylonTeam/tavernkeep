@@ -235,9 +235,12 @@ func main() {
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
 
-	// Keep Steam assertions and session cookies out of error reporting.
+	// Keep Steam assertions, session cookies and private logs out of error reporting.
 	web := newWebAuth(db, "./secret/admin_steam_ids.txt")
 	web.register(r)
+	r.GET("/admin/match-logs/:id", web.requireAdmin, matchLogDownloadHandler)
+	registerPrivateMatchReads(r, web)
+	r.PUT("/match-logs/v2/:id", officialAuthHandler, matchLogUploadHandler)
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
 
 	// FIXME: how to include body content?
