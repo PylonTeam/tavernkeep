@@ -250,7 +250,16 @@ Matches saved before receipts were introduced cannot be deduplicated.
 `POST /match/v2` returns the match ID before the Reese upload completes.
 Read `replayUrl` from match history once storage confirms the upload.
 Submitting the same result and file again can restore a missing replay
-without repeating rewards.
+without repeating rewards. If local staging fails after the game is saved,
+the API returns 503 with the saved `id` and retry instructions.
+
+Keep `data/replays/` private and persistent alongside the database. Tavernkeep
+stages Reese files and completed map recordings there, resumes pending uploads
+on startup and retries failures every minute. Monitor free space during a
+storage outage. Files stay on disk until the database records publication.
+Back up and restore the database and queue together. Run one uploader per
+data directory. Live map capture stays in memory through its five-second
+finishing window.
 
 ### Browser map replays (admins only)
 

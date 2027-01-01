@@ -119,17 +119,6 @@ func TestMatchRoundRollback(t *testing.T) {
 	check("SELECT count(*) FROM match_player_round WHERE id='42'", 2)
 }
 
-func waitForReplay(t *testing.T, id int64) {
-	t.Helper()
-	if ch, ok := replayUploads.Load(id); ok {
-		select {
-		case <-ch.(chan struct{}):
-		case <-time.After(5 * time.Second):
-			t.Fatal("waiting for replay upload")
-		}
-	}
-}
-
 func TestMatchRetry(t *testing.T) {
 	conn := arenasTestDB(t)
 	seedArenasTestDefinitions(t, conn)
@@ -195,6 +184,8 @@ func TestMatchRetry(t *testing.T) {
 }
 
 func TestSlowReplayAndRetry(t *testing.T) {
+	t.Setenv("TMP", t.TempDir())
+	t.Setenv("TMPDIR", t.TempDir())
 	conn := arenasTestDB(t)
 	arenasTestExec(t, conn, "INSERT INTO official(name,key) VALUES('Host','test')")
 	var calls atomic.Int32
@@ -213,18 +204,19 @@ func TestSlowReplayAndRetry(t *testing.T) {
 			w.WriteHeader(503)
 		}
 	}))
-	defer storage.Close()
+	t.Cleanup(storage.Close)
 	old, bucket, endpoint := s3Client, s3ReplayBucket, s3Endpoint
-	defer func() { s3Client, s3ReplayBucket, s3Endpoint = old, bucket, endpoint }()
+	t.Cleanup(func() { s3Client, s3ReplayBucket, s3Endpoint = old, bucket, endpoint })
 	s3ReplayBucket, s3Endpoint = "bucket", "example.invalid"
 	s3Client = s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(storage.URL), Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), Retryer: aws.NopRetryer{}, UsePathStyle: true})
+	startTestReplayQueue(t)
 	r := gin.New()
 	r.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
-	post := func(want int) string {
+	post := func(want int, id int) string {
 		t.Helper()
 		var b bytes.Buffer
 		form := multipart.NewWriter(&b)
-		form.WriteField("payload", `{"start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z","gameMode":"duels","players":{"1":{}},"teams":[null]}`)
+		form.WriteField("payload", fmt.Sprintf(`{"start":"2026-01-01T10:00:00Z","end":"2026-01-01T10:10:00Z","gameMode":"duels","players":{"1":{"reward":%d}},"teams":[null]}`, id))
 		f, err := form.CreateFormFile("replay", "game.reese")
 		if err != nil {
 			t.Fatal(err)
@@ -240,18 +232,31 @@ func TestSlowReplayAndRetry(t *testing.T) {
 		defer req.MultipartForm.RemoveAll()
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
-		if w.Code != want || !strings.Contains(w.Body.String(), `"id":1`) {
+		if w.Code != want || !strings.Contains(w.Body.String(), fmt.Sprintf(`"id":%d`, id)) {
 			t.Fatal(w.Code, w.Body)
 		}
 		return w.Body.String()
 	}
-	post(201)
-	post(200)
+	post(201, 1)
+	post(200, 1)
 	close(release)
+	// Storage recovers without the game server submitting another report.
 	waitForReplay(t, 1)
-	post(200)
-	waitForReplay(t, 1)
-	if !strings.Contains(post(200), "Duels-1.reese") || calls.Load() != 2 {
+	if !strings.Contains(post(200, 1), "Duels-1.reese") || calls.Load() != 2 {
 		t.Fatal("replay retry count", calls.Load())
+	}
+
+	// Simulate unavailable local storage after committing the game.
+	running := replays
+	replays = &replayQueue{dir: t.TempDir() + "/missing"}
+	if body := post(503, 2); !strings.Contains(body, "Match saved") {
+		t.Fatalf("silent staging failure: %s", body)
+	}
+	replays = running
+	post(200, 2)
+	waitForReplay(t, 2)
+	var gems int
+	if err := conn.QueryRow("SELECT gems FROM pending_gems WHERE id='1'").Scan(&gems); err != nil || gems != 3 {
+		t.Fatalf("unexpected rewards after storage failure: %d %v", gems, err)
 	}
 }

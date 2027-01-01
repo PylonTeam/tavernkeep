@@ -318,11 +318,12 @@ func TestOfficialMapReplayThroughHistory(t *testing.T) {
 		}
 		w.Write(data.([]byte))
 	}))
-	defer storage.Close()
+	t.Cleanup(storage.Close)
 	client, bucket := s3Client, s3ReplayBucket
-	defer func() { s3Client, s3ReplayBucket = client, bucket }()
+	t.Cleanup(func() { s3Client, s3ReplayBucket = client, bucket })
 	s3ReplayBucket = "test"
 	s3Client = s3.New(s3.Options{Region: "us-east-1", BaseEndpoint: aws.String(storage.URL), Credentials: credentials.NewStaticCredentialsProvider("access", "secret", ""), Retryer: aws.NopRetryer{}, UsePathStyle: true})
+	startTestReplayQueue(t)
 	live := newLiveFeed()
 	router := gin.New()
 	router.PUT("/live/v1", officialAuthHandler, live.putState)

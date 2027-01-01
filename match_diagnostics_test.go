@@ -78,6 +78,7 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 	})
 	s3ReplayBucket = "fixture-replays"
 	s3Endpoint = "example.invalid"
+	startTestReplayQueue(t)
 
 	router := gin.New()
 	router.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
@@ -130,7 +131,9 @@ func TestOfficialMatchDiagnostics(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &reply); err != nil {
 			t.Fatal(err)
 		}
-		waitForReplay(t, reply.ID)
+		if !rejectReplay.Load() {
+			waitForReplay(t, reply.ID)
+		}
 		return rec
 	}
 	read := func(query string) *httptest.ResponseRecorder {

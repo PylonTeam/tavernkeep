@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -46,7 +47,13 @@ func recordMatchHandler(c *gin.Context) {
 		}
 	}
 	if replayHeader != nil && saved.ReplayUrl == nil {
-		queueReplay(saved.ID, m.GameMode, replayHeader)
+		if err := queueReplay(saved.ID, replayHeader); err != nil {
+			log.Printf("Could not stage replay for match %d: %v", saved.ID, err)
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{
+				"id": saved.ID, "errorText": "Match saved. Retry the same report and replay file.",
+			})
+			return
+		}
 	}
 	if created {
 		c.JSON(http.StatusCreated, saved)

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bytes"
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,7 +12,6 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -42,39 +39,24 @@ func mapReplayPath(id int64, part int) *string {
 // The last live upload may still be in flight when the independent match
 // report commits. Closing the recorder must never block the game report.
 func publishMapReplay(id int64, host OfficialIdentity, token string, start, end time.Time) {
+	q := replays
 	time.AfterFunc(5*time.Second, func() {
 		m := mapRecordings.finish(host, token, start, end)
 		if m == nil {
 			return
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		if err := saveMapReplay(ctx, id, m); err != nil {
-			log.Printf("Could not save map replay for match %d: %v", id, err)
-		}
-	})
-}
-
-func saveMapReplay(ctx context.Context, id int64, m *completedMap) error {
-	// All objects remain private until the complete index is published in
-	// SQLite. A failed upload must never make just the first few parts playable.
-	for i := range m.parts {
-		data, err := m.encode(i)
-		if err != nil {
+		err := q.stage(replayJob{id: id, parts: len(m.parts)}, func(i int, dst io.Writer) error {
+			data, err := m.encode(i)
+			if err != nil {
+				return err
+			}
+			_, err = dst.Write(data)
 			return err
-		}
-		_, err = s3Client.PutObject(ctx, &s3.PutObjectInput{
-			Bucket: aws.String(s3ReplayBucket), Key: mapReplayPath(id, i),
-			Body: bytes.NewReader(data), ContentLength: aws.Int64(int64(len(data))),
-			ContentType: aws.String("application/gzip"), ACL: types.ObjectCannedACLPrivate,
 		})
 		if err != nil {
-			return err
+			log.Printf("Could not stage map replay for match %d: %v", id, err)
 		}
-	}
-	available := time.Now().Add(spectatorDelay + time.Second).Unix()
-	_, err := db.ExecContext(ctx, "INSERT INTO match_map_replay(match_id, part_count, available_at) VALUES (?, ?, ?)", id, len(m.parts), available)
-	return err
+	})
 }
 
 // The route sets private cache headers for every response.

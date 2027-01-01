@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
@@ -203,6 +204,11 @@ func main() {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	replays, err = newReplayQueue("./data/replays")
+	if err != nil {
+		log.Fatalf("initialize replay queue: %v", err)
+	}
+	go replays.run(ctx, time.Minute)
 	if steamAvatars = newAvatarCache(avatarKey); steamAvatars != nil {
 		go steamAvatars.run(ctx, db)
 	}
