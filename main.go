@@ -187,25 +187,15 @@ func main() {
 		log.Fatalln(fmt.Errorf("failed to read steam api key: %w", err))
 	}
 
-	db, err = sql.Open("sqlite3", "./data/tavernkeep.db?_txlock=immediate")
+	db, err = openDatabase("./data/tavernkeep.db")
 	if err != nil {
-		log.Fatalln(fmt.Errorf("failed to open database: %w", err))
-	}
-
-	defer db.Close()
-
-	db.SetMaxOpenConns(1)
-
-	if _, err = db.Exec(dbSchema); err != nil {
-		log.Fatalln(fmt.Errorf("failed to exec database schema: %w", err))
-	}
-
-	if err = ensureReplayPartCount(db); err != nil {
-		log.Fatalln(fmt.Errorf("failed to upgrade replay index: %w", err))
+		log.Fatalf("failed to open database: %v", err)
 	}
 	if err = prepareStatements(); err != nil {
-		log.Fatalln(fmt.Errorf("failed to prepare statements: %w", err))
+		db.Close()
+		log.Fatalf("failed to prepare statements: %v", err)
 	}
+	defer db.Close()
 	defer closeStatements()
 
 	// Reuse the server's Steam key by default. An explicit empty override
