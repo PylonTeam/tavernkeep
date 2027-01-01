@@ -53,7 +53,11 @@ func readSteamApiKey() (string, error) {
 		return "", fmt.Errorf("failed to read Steam API key: %w", err)
 	}
 
-	return strings.TrimSpace(string(data)), nil
+	key := strings.TrimSpace(string(data))
+	if key == "" {
+		return "", errors.New("secret/steam_api_key.txt is empty")
+	}
+	return key, nil
 }
 
 func getAccoladesHandler(c *gin.Context) {
@@ -122,10 +126,26 @@ func initS3() error {
 		return err
 	}
 
-	s3Client = s3.NewFromConfig(sdkConfig)
-	a, _ := url.Parse(*sdkConfig.BaseEndpoint)
-	s3ReplayBucket = os.Getenv("TAVERNKEEP_REPLAY_BUCKET")
-	s3Endpoint = fmt.Sprintf("%s.%s", s3ReplayBucket, a.Host)
+	client := s3.NewFromConfig(sdkConfig)
+	opts := client.Options()
+	bucket := strings.TrimSpace(os.Getenv("TAVERNKEEP_REPLAY_BUCKET"))
+	if bucket == "" || strings.ContainsAny(bucket, "/:@?# \t\r\n") {
+		return errors.New("set TAVERNKEEP_REPLAY_BUCKET to the bucket name")
+	}
+	if opts.BaseEndpoint == nil || *opts.BaseEndpoint == "" {
+		return errors.New("set AWS_ENDPOINT_URL_S3 or AWS_ENDPOINT_URL to the replay storage endpoint")
+	}
+	// Replay links use the bucket as a subdomain. Never echo a malformed
+	// endpoint in a startup error since it may contain credentials.
+	u, err := url.Parse(*opts.BaseEndpoint)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return errors.New("the S3 endpoint must be an HTTP(S) origin without credentials, path or query")
+	}
+	if opts.Region == "" {
+		return errors.New("set AWS_REGION or configure the S3 region in the AWS profile")
+	}
+	s3Client, s3ReplayBucket, s3Endpoint = client, bucket, bucket+"."+u.Host
 
 	return nil
 }
@@ -166,7 +186,7 @@ func main() {
 
 	var err error
 	if steamApiKey, err = readSteamApiKey(); err != nil {
-		log.Fatalln(fmt.Errorf("failed to read steam api key: %w", err))
+		log.Fatal(err)
 	}
 
 	db, err = openDatabase("./data/tavernkeep.db")
