@@ -28,6 +28,7 @@ const (
 type webAuthFixture struct {
 	db       *sql.DB
 	router   *gin.Engine
+	auth     *webAuth
 	idsFile  string
 	endpoint string
 	asked    atomic.Int32
@@ -70,6 +71,7 @@ func (f *webAuthFixture) open(t *testing.T) {
 	}
 	f.db = conn
 	auth := newWebAuth(conn, f.idsFile)
+	f.auth = auth
 	auth.endpoint = f.endpoint
 	f.router = gin.New()
 	auth.register(f.router)
@@ -261,6 +263,47 @@ func TestWebAuthOrigins(t *testing.T) {
 	if w := f.callback(login, q, webOrigin); w.Code != http.StatusNoContent {
 		t.Fatal("a foreign request consumed the legitimate login")
 	}
+}
+
+func TestManageServiceAccess(t *testing.T) {
+	f := newWebAuthFixture(t)
+	deployers := filepath.Join(t.TempDir(), "deployers.txt")
+	registerManage(f.router, f.auth, deployers)
+	admin, player := f.signIn(t, webAdminID), f.signIn(t, webPlayerID)
+	read := func(cookie *http.Cookie, origin string, status int, ready, deploy bool) {
+		t.Helper()
+		w := f.request("GET", "/admin/manage/service", cookie, origin)
+		if w.Code != status || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("status %d: %s", w.Code, w.Body)
+		}
+		var data struct {
+			Revision                 *string
+			DatabaseReady, CanDeploy bool
+		}
+		if status == 200 && (json.Unmarshal(w.Body.Bytes(), &data) != nil || data.Revision == nil ||
+			*data.Revision != runningRevision() || data.DatabaseReady != ready || data.CanDeploy != deploy) {
+			t.Fatalf("service response: %s", w.Body)
+		}
+	}
+	t.Setenv("TAVERNKEEP_SERVICE_RELEASES", "")
+	read(nil, webOrigin, 403, false, false)
+	read(player, webOrigin, 403, false, false)
+	read(admin, "https://example.test", 403, false, false)
+	read(admin, webOrigin, 200, true, false)
+	if err := os.WriteFile(deployers, []byte(webAdminID), 0600); err != nil {
+		t.Fatal(err)
+	}
+	read(admin, webOrigin, 200, true, false)
+	t.Setenv("TAVERNKEEP_SERVICE_RELEASES", "1")
+	read(admin, webOrigin, 200, true, true)
+	if err := os.Remove(deployers); err != nil {
+		t.Fatal(err)
+	}
+	read(admin, webOrigin, 200, true, false)
+	arenasTestExec(t, f.db, "DROP TABLE admin_change")
+	read(admin, webOrigin, 200, false, false)
+	arenasTestExec(t, f.db, "UPDATE web_sessions SET expires_at=0")
+	read(admin, webOrigin, 403, false, false)
 }
 
 func TestWebAuthLogout(t *testing.T) {
