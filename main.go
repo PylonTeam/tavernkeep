@@ -50,10 +50,6 @@ var (
 	s3Endpoint     string
 )
 
-func abortStatusError(c *gin.Context, httpCode int, err error) {
-	c.AbortWithStatusJSON(httpCode, ErrorBody{ErrorText: err.Error()})
-}
-
 func readSteamApiKey() (string, error) {
 	data, err := os.ReadFile("./secret/steam_api_key.txt")
 	if err != nil {
@@ -63,21 +59,14 @@ func readSteamApiKey() (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-type ErrorBody struct {
-	ErrorText string `json:"errorText" binding:"required"`
-}
-
 func getAccoladesHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
 	rows, err := queryAccoladesStmt.Query()
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	defer rows.Close()
@@ -87,9 +76,7 @@ func getAccoladesHandler(c *gin.Context) {
 		var name, owner string
 
 		if err := rows.Scan(&name, &owner); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+			abortDatabaseDetail(c, err)
 			return
 		}
 
@@ -97,9 +84,7 @@ func getAccoladesHandler(c *gin.Context) {
 	}
 
 	if err := rows.Err(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 

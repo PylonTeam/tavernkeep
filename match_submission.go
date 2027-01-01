@@ -37,7 +37,7 @@ func recordMatchHandler(c *gin.Context) {
 		abortStatusError(c, http.StatusInternalServerError, err)
 		return
 	}
-	if replayGUID.MatchString(m.mapReplayToken) {
+	if pylonGUID.MatchString(m.mapReplayToken) {
 		publishMapReplay(saved.ID, official, m.mapReplayToken, m.Start, m.End)
 	}
 	invalidateStatsSummary()

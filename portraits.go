@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -48,8 +47,7 @@ func portraitsHandler(c *gin.Context) {
 	}
 	result, err := readPortraits(c.Request.Context(), args)
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	c.Header("Cache-Control", "public, max-age=60")

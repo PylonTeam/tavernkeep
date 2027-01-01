@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -28,9 +27,8 @@ type Achievement struct {
 }
 
 func getAchievementsHandler(c *gin.Context) {
-	id, hasID := c.Get("id")
-	if !hasID {
-		abortStatusError(c, http.StatusUnauthorized, ErrNoSteamAuth)
+	id, ok := steamPlayer(c)
+	if !ok {
 		return
 	}
 
@@ -43,101 +41,57 @@ func getAchievementsHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	txQueryAchievementDefsStmt := tx.Stmt(queryAchievementDefsStmt)
-	defer txQueryAchievementDefsStmt.Close()
-	txQueryAchievementsStmt := tx.Stmt(queryAchievementsStmt)
-	defer txQueryAchievementsStmt.Close()
-
-	achDefsRows, err := txQueryAchievementDefsStmt.Query(query.GameMode)
-	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
-		return
-	}
-	defer achDefsRows.Close()
-
 	achievements := map[string]Achievement{}
-	for achDefsRows.Next() {
+	err = scanRows(tx, queryAchievementDefsStmt, func(row *sql.Rows) error {
 		var name string
-		a := Achievement{}
-
-		if err := achDefsRows.Scan(&name, &a.Target, &a.Reward); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
+		var a Achievement
+		if err := row.Scan(&name, &a.Target, &a.Reward); err != nil {
+			return err
 		}
-
 		achievements[name] = a
-	}
-
-	if err := achDefsRows.Err(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
-		return
-	}
-
-	achsRows, err := txQueryAchievementsStmt.Query(query.GameMode, id)
+		return nil
+	}, query.GameMode)
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
-	defer achsRows.Close()
 
-	for achsRows.Next() {
+	err = scanRows(tx, queryAchievementsStmt, func(row *sql.Rows) error {
 		var name string
 		var progress uint32
 		var claimed *uint32
-		var claimed_at *int64
-
-		if err := achsRows.Scan(&name, &progress, &claimed, &claimed_at); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
+		var claimedAt *int64
+		if err := row.Scan(&name, &progress, &claimed, &claimedAt); err != nil {
+			return err
 		}
-
-		if a, ok := achievements[name]; ok {
-			a.Progress = progress
-
-			if claimed != nil {
-				a.Reward = *claimed
-			}
-
-			if claimed_at != nil {
-				a.ClaimedAt = new(time.Time)
-				*a.ClaimedAt = time.Unix(*claimed_at, 0)
-			}
-
-			achievements[name] = a
+		a, ok := achievements[name]
+		if !ok {
+			return nil
 		}
-	}
-
-	if err := achsRows.Err(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		a.Progress = progress
+		if claimed != nil {
+			a.Reward = *claimed
+		}
+		if claimedAt != nil {
+			at := time.Unix(*claimedAt, 0)
+			a.ClaimedAt = &at
+		}
+		achievements[name] = a
+		return nil
+	}, query.GameMode, id)
+	if err != nil {
+		abortDatabaseDetail(c, err)
 		return
 	}
-
 	if err := tx.Commit(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 
@@ -145,9 +99,15 @@ func getAchievementsHandler(c *gin.Context) {
 }
 
 type achievementProgressContext struct {
-	txQueryAchievementDefStmt     *sql.Stmt
-	txQueryAchievementStmt        *sql.Stmt
-	txExecAchievementProgressStmt *sql.Stmt
+	definition, progress, update *sql.Stmt
+}
+
+func achievementStatements(tx *sql.Tx) *achievementProgressContext {
+	return &achievementProgressContext{
+		definition: tx.Stmt(queryAchievementDefStmt),
+		progress:   tx.Stmt(queryAchievementStmt),
+		update:     tx.Stmt(execAchievementProgressStmt),
+	}
 }
 
 func progressAchievement(ctx *achievementProgressContext, id uint64, aRef AchievementRef, delta *uint32, external bool) (Achievement, error) {
@@ -158,7 +118,7 @@ func progressAchievement(ctx *achievementProgressContext, id uint64, aRef Achiev
 	a := Achievement{}
 	var noExtMut bool
 
-	if err := ctx.txQueryAchievementDefStmt.QueryRow(aRef.Name, aRef.GameMode).Scan(&a.Target, &a.Reward, &noExtMut); err == sql.ErrNoRows {
+	if err := ctx.definition.QueryRow(aRef.Name, aRef.GameMode).Scan(&a.Target, &a.Reward, &noExtMut); err == sql.ErrNoRows {
 		return Achievement{}, ErrAchievementDoesNotExist
 	} else if err != nil {
 		return Achievement{}, fmt.Errorf("%w: %w", ErrDatabase, err)
@@ -169,12 +129,12 @@ func progressAchievement(ctx *achievementProgressContext, id uint64, aRef Achiev
 	}
 
 	var claimed *uint32
-	var claimed_at *int64
-	if err := ctx.txQueryAchievementStmt.QueryRow(aRef.Name, aRef.GameMode, id).Scan(&a.Progress, &claimed, &claimed_at); err != nil && err != sql.ErrNoRows {
+	var claimedAt *int64
+	if err := ctx.progress.QueryRow(aRef.Name, aRef.GameMode, id).Scan(&a.Progress, &claimed, &claimedAt); err != nil && err != sql.ErrNoRows {
 		return Achievement{}, fmt.Errorf("%w: %w", ErrDatabase, err)
 	}
 
-	if claimed != nil || claimed_at != nil {
+	if claimed != nil || claimedAt != nil {
 		return Achievement{}, ErrAchievementAlreadyClaimed
 	}
 
@@ -186,7 +146,7 @@ func progressAchievement(ctx *achievementProgressContext, id uint64, aRef Achiev
 	}
 
 	if a.Progress != initialProgress {
-		if _, err := ctx.txExecAchievementProgressStmt.Exec(aRef.Name, aRef.GameMode, id, a.Progress, a.Progress); err != nil {
+		if _, err := ctx.update.Exec(aRef.Name, aRef.GameMode, id, a.Progress, a.Progress); err != nil {
 			return Achievement{}, fmt.Errorf("%w: %w", ErrDatabase, err)
 		}
 	}
@@ -207,25 +167,16 @@ func progressAchievementHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	ctx := achievementProgressContext{}
-	ctx.txQueryAchievementDefStmt = tx.Stmt(queryAchievementDefStmt)
-	defer ctx.txQueryAchievementDefStmt.Close()
-	ctx.txQueryAchievementStmt = tx.Stmt(queryAchievementStmt)
-	defer ctx.txQueryAchievementStmt.Close()
-	ctx.txExecAchievementProgressStmt = tx.Stmt(execAchievementProgressStmt)
-	defer ctx.txExecAchievementProgressStmt.Close()
+	ctx := achievementStatements(tx)
 
-	a, err := progressAchievement(&ctx, b.ID, b.Achievement, b.Delta, true)
+	a, err := progressAchievement(ctx, b.ID, b.Achievement, b.Delta, true)
 	if err != nil {
 		var httpCode int
 
@@ -243,9 +194,7 @@ func progressAchievementHandler(c *gin.Context) {
 	}
 
 	if err := tx.Commit(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 
@@ -253,9 +202,8 @@ func progressAchievementHandler(c *gin.Context) {
 }
 
 func claimAchievementHandler(c *gin.Context) {
-	id, hasID := c.Get("id")
-	if !hasID {
-		abortStatusError(c, http.StatusUnauthorized, ErrNoSteamAuth)
+	id, ok := steamPlayer(c)
+	if !ok {
 		return
 	}
 
@@ -268,62 +216,44 @@ func claimAchievementHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	txQueryAchievementDefStmt := tx.Stmt(queryAchievementDefStmt)
-	defer txQueryAchievementDefStmt.Close()
-	txExecAchievementClaimTx := tx.Stmt(execAchievementClaimStmt)
-	defer txExecAchievementClaimTx.Close()
-	txExecIncreaseGemsStmt := tx.Stmt(execIncreaseGemsStmt)
-	defer txExecIncreaseGemsStmt.Close()
-
 	a := Achievement{}
 	var noExtMut bool
 
-	if err := txQueryAchievementDefStmt.QueryRow(b.Name, b.GameMode).Scan(&a.Target, &a.Reward, &noExtMut); err == sql.ErrNoRows {
+	if err := tx.Stmt(queryAchievementDefStmt).QueryRow(b.Name, b.GameMode).Scan(&a.Target, &a.Reward, &noExtMut); err == sql.ErrNoRows {
 		abortStatusError(c, http.StatusNotFound, ErrAchievementDoesNotExist)
 		return
 	} else if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 
-	var claimed_at int64
-	if err = txExecAchievementClaimTx.QueryRow(a.Reward, b.Name, b.GameMode, id, a.Target).Scan(&claimed_at, &a.Progress); err == sql.ErrNoRows {
+	var claimedAt int64
+	if err = tx.Stmt(execAchievementClaimStmt).QueryRow(a.Reward, b.Name, b.GameMode, id, a.Target).Scan(&claimedAt, &a.Progress); err == sql.ErrNoRows {
 		c.Status(http.StatusBadRequest)
 		return
 	} else if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	a.ClaimedAt = new(time.Time)
-	*a.ClaimedAt = time.Unix(claimed_at, 0)
+	*a.ClaimedAt = time.Unix(claimedAt, 0)
 
 	if a.Reward > 0 {
-		if _, err = txExecIncreaseGemsStmt.Exec(a.Reward, id); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+		if _, err = tx.Stmt(execIncreaseGemsStmt).Exec(a.Reward, id); err != nil {
+			abortDatabaseDetail(c, err)
 			return
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 

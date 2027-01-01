@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -24,8 +23,7 @@ type Appearance struct {
 }
 
 func getProfileHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
@@ -51,68 +49,50 @@ func getProfileHandler(c *gin.Context) {
 		ID: id,
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	// FIXME: MORE CONTEXT!!
-	txQueryProfileStmt := tx.Stmt(queryProfileStmt)
-	defer txQueryProfileStmt.Close()
-	txQueryEquipmentStmt := tx.Stmt(queryEquipmentStmt)
-	defer txQueryEquipmentStmt.Close()
-
-	if err := txQueryProfileStmt.QueryRow(id).Scan(&profile.Gems, &profile.Character.Gender, &profile.Character.ClothingStyle, &profile.Character.HairStyle, &profile.Character.HairColor, &profile.Character.SkinColor, &profile.Character.EyeColor, &profile.Character.ShirtColor, &profile.Character.UnderShirtColor, &profile.Character.PantsColor, &profile.Character.ShoeColor); err == sql.ErrNoRows {
+	character := &profile.Character
+	err = tx.Stmt(queryProfileStmt).QueryRow(id).Scan(
+		&profile.Gems, &character.Gender, &character.ClothingStyle, &character.HairStyle,
+		&character.HairColor, &character.SkinColor, &character.EyeColor, &character.ShirtColor,
+		&character.UnderShirtColor, &character.PantsColor, &character.ShoeColor,
+	)
+	if err == sql.ErrNoRows {
 		abortStatusError(c, http.StatusNotFound, ErrNoProfile)
 		return
 	} else if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
-
-	equipmentRows, err := txQueryEquipmentStmt.Query(id)
-	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
-		return
-	}
-	defer equipmentRows.Close()
 
 	profile.Equipment = map[string]string{}
-	for equipmentRows.Next() {
+	err = scanRows(tx, queryEquipmentStmt, func(row *sql.Rows) error {
 		var prototype, name string
-		if err := equipmentRows.Scan(&prototype, &name); err != nil {
-			c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-			abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
-			return
+		if err := row.Scan(&prototype, &name); err != nil {
+			return err
 		}
-
 		profile.Equipment[prototype] = name
-	}
-
-	if err := equipmentRows.Err(); err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		return nil
+	}, id)
+	if err != nil {
+		abortDatabase(c, err)
 		return
 	}
-
 	c.JSON(http.StatusOK, profile)
 }
 
 func equipItemHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
-	id, hasID := c.Get("id")
-	if !hasID {
-		abortStatusError(c, http.StatusUnauthorized, ErrNoSteamAuth)
+	id, ok := steamPlayer(c)
+	if !ok {
 		return
 	}
 
@@ -127,28 +107,21 @@ func equipItemHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	txExecEquipStmt := tx.Stmt(execEquipStmt)
-	defer txExecEquipStmt.Close()
-
-	_, err = txExecEquipStmt.Exec(body.Name, body.Prototype, id)
+	_, err = tx.Stmt(execEquipStmt).Exec(body.Name, body.Prototype, id)
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 
 	if err := tx.Commit(); err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -156,61 +129,39 @@ func equipItemHandler(c *gin.Context) {
 }
 
 func getInventoryHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
-	id, hasID := c.Get("id")
-	if !hasID {
-		abortStatusError(c, http.StatusUnauthorized, ErrNoSteamAuth)
+	id, ok := steamPlayer(c)
+	if !ok {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	txQueryInventoryStmt := tx.Stmt(queryInventoryStmt)
-	defer txQueryInventoryStmt.Close()
-
-	itemRows, err := txQueryInventoryStmt.Query(id)
-	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
-		return
-	}
-	defer itemRows.Close()
-
 	items := []Item{}
-	for itemRows.Next() {
+	err = scanRows(tx, queryInventoryStmt, func(row *sql.Rows) error {
 		var issued int64
 		var item Item
-
-		if err := itemRows.Scan(&item.Prototype, &item.Name, &issued, &item.PurchasePrice); err != nil {
-			c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-			abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
-			return
+		if err := row.Scan(&item.Prototype, &item.Name, &issued, &item.PurchasePrice); err != nil {
+			return err
 		}
-
 		item.Issued = time.Unix(issued, 0)
 		items = append(items, item)
-	}
-
-	if err := itemRows.Err(); err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		return nil
+	}, id)
+	if err != nil {
+		abortDatabase(c, err)
 		return
 	}
-
 	if err := tx.Commit(); err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -218,14 +169,12 @@ func getInventoryHandler(c *gin.Context) {
 }
 
 func putCharacterHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
-	id, hasID := c.Get("id")
-	if !hasID {
-		abortStatusError(c, http.StatusUnauthorized, ErrNoSteamAuth)
+	id, ok := steamPlayer(c)
+	if !ok {
 		return
 	}
 
@@ -235,62 +184,47 @@ func putCharacterHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	txExecProfileUpsertChar := tx.Stmt(execProfileUpsertChar)
-	defer txExecProfileUpsertChar.Close()
-
-	_, err = txExecProfileUpsertChar.Exec(id, body.Gender, body.ClothingStyle, body.HairStyle, body.HairColor, body.SkinColor, body.EyeColor, body.ShirtColor, body.UnderShirtColor, body.PantsColor, body.ShoeColor)
+	_, err = tx.Stmt(execProfileUpsertChar).Exec(
+		id, body.Gender, body.ClothingStyle, body.HairStyle,
+		body.HairColor, body.SkinColor, body.EyeColor, body.ShirtColor,
+		body.UnderShirtColor, body.PantsColor, body.ShoeColor,
+	)
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 
 	if execMoveLegacyGemsStmt != nil && deleteLegacyGemsStmt != nil {
-		txExecMoveLegacyGemsStmt := tx.Stmt(execMoveLegacyGemsStmt)
-		defer txExecMoveLegacyGemsStmt.Close()
-
-		result, err := txExecMoveLegacyGemsStmt.Exec(id)
+		result, err := tx.Stmt(execMoveLegacyGemsStmt).Exec(id)
 		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+			abortDatabaseDetail(c, err)
 			return
 		}
 
 		affected, err := result.RowsAffected()
 		if err != nil {
-			err = fmt.Errorf("%w: cannot get rows affected: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+			abortDatabaseDetail(c, fmt.Errorf("cannot get rows affected: %w", err))
 			return
 		}
 
 		if affected == 1 {
-			txDeleteLegacyGemsStmt := tx.Stmt(deleteLegacyGemsStmt)
-			defer txDeleteLegacyGemsStmt.Close()
-
-			_, err = txDeleteLegacyGemsStmt.Exec(id)
+			_, err = tx.Stmt(deleteLegacyGemsStmt).Exec(id)
 			if err != nil {
-				err = fmt.Errorf("%w: %w", ErrDatabase, err)
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
+				abortDatabaseDetail(c, err)
 				return
 			}
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 

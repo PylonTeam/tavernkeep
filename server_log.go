@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -52,15 +51,13 @@ func registerServerLogs(r *gin.Engine, auth *webAuth) {
 	logs.GET("/download", readServerLog(byID, true))
 }
 
-var logRunID = regexp.MustCompile("^[0-9a-f]{32}$")
-
 func putServerLog(byID map[string]*serverLog) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		q, err := url.ParseQuery(c.Request.URL.RawQuery)
 		run, tail := q.Get("run"), q.Has("tail")
 		offset, e1 := strconv.ParseInt(q.Get("offset"), 10, 64)
 		length, e2 := strconv.ParseInt(q.Get("length"), 10, 64)
-		if err != nil || e1 != nil || e2 != nil || offset < 0 || offset > length || !logRunID.MatchString(run) ||
+		if err != nil || e1 != nil || e2 != nil || offset < 0 || offset > length || !pylonGUID.MatchString(run) ||
 			len(q["port"]) != 1 || len(q["run"]) != 1 || len(q["offset"]) != 1 || len(q["length"]) != 1 ||
 			(tail && (len(q["tail"]) != 1 || q.Get("tail") != "1" || length <= maxLogDownloadBytes || offset != length-logTailBytes)) {
 			c.AbortWithStatus(http.StatusBadRequest)

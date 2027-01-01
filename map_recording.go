@@ -6,7 +6,6 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"sync"
 	"time"
 )
@@ -15,7 +14,6 @@ import (
 // Only the official uploader and its per-game GUID can complete a recording.
 type mapReplayKey struct{ owner, token string }
 
-var replayGUID = regexp.MustCompile("^[0-9a-f]{32}$")
 var mapRecordings = replayStore{active: make(map[mapReplayKey]*mapRecording)}
 
 type replayStore struct {
@@ -121,7 +119,7 @@ type mapRecording struct {
 }
 
 func (store *replayStore) capture(host OfficialIdentity, token string, first bool, source *liveServer, update liveUpdate) {
-	if host.Fingerprint == "" || !replayGUID.MatchString(token) {
+	if host.Fingerprint == "" || !pylonGUID.MatchString(token) {
 		return
 	}
 	key := mapReplayKey{host.Fingerprint, token}

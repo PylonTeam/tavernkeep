@@ -33,8 +33,7 @@ type leaderboardQuery struct {
 }
 
 func calcLeaderboardHandler(c *gin.Context) {
-	if c.GetUint32("version") != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 	var q leaderboardQuery
@@ -48,8 +47,7 @@ func calcLeaderboardHandler(c *gin.Context) {
 	}
 	all, err := loadLeaderboard(c.Request.Context(), q)
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, all)

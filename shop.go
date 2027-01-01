@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"database/sql"
 	"fmt"
 	"net/http"
@@ -34,8 +33,7 @@ type Item struct {
 }
 
 func listProductsHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
@@ -49,61 +47,32 @@ func listProductsHandler(c *gin.Context) {
 		return
 	}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	txQueryProductsStmt := tx.Stmt(queryProductsStmt)
-	defer txQueryProductsStmt.Close()
-
-	productRows, err := txQueryProductsStmt.Query(query.Prototype)
-	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
-		return
-	}
-	defer productRows.Close()
-
 	products := []Product{}
-	for productRows.Next() {
+	err = scanRows(tx, queryProductsStmt, func(row *sql.Rows) error {
 		var product Product
-		var achieveGameMode, achieveName *string
-
-		if err := productRows.Scan(&product.Prototype, &product.Name, &product.Price, &product.Accolade, &achieveGameMode, &achieveName); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
+		var mode, name *string
+		if err := row.Scan(&product.Prototype, &product.Name, &product.Price, &product.Accolade, &mode, &name); err != nil {
+			return err
 		}
-
-		if achieveGameMode != nil && achieveName != nil {
-			product.Achievement = &AchievementRef{
-				Name:     *achieveName,
-				GameMode: *achieveGameMode,
-			}
+		if mode != nil && name != nil {
+			product.Achievement = &AchievementRef{Name: *name, GameMode: *mode}
 		}
-
 		products = append(products, product)
-	}
-
-	if err := productRows.Err(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		return nil
+	}, query.Prototype)
+	if err != nil {
+		abortDatabaseDetail(c, err)
 		return
 	}
-
 	if err := tx.Commit(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 
@@ -111,14 +80,12 @@ func listProductsHandler(c *gin.Context) {
 }
 
 func purchaseProductHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
-	id, hasID := c.Get("id")
-	if !hasID {
-		abortStatusError(c, http.StatusUnauthorized, ErrNoSteamAuth)
+	id, ok := steamPlayer(c)
+	if !ok {
 		return
 	}
 
@@ -133,32 +100,17 @@ func purchaseProductHandler(c *gin.Context) {
 
 	item := Item{ProductItemRef: body.ProductItemRef}
 
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
+	tx, err := db.Begin()
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 	defer tx.Rollback()
 
-	// FIXME: MORE CONTEXT!!
-	txQueryInventoryItemCountStmt := tx.Stmt(queryInventoryItemCountStmt)
-	defer txQueryInventoryItemCountStmt.Close()
-	txQueryProductStmt := tx.Stmt(queryProductStmt)
-	defer txQueryProductStmt.Close()
-	txExecReduceGemsStmt := tx.Stmt(execReduceGemsStmt)
-	defer txExecReduceGemsStmt.Close()
-	txExecInsertItemStmt := tx.Stmt(execInsertItemStmt)
-	defer txExecInsertItemStmt.Close()
-
 	var count int
-	err = txQueryInventoryItemCountStmt.QueryRow(item.Prototype, item.Name, id).Scan(&count)
+	err = tx.Stmt(queryInventoryItemCountStmt).QueryRow(item.Prototype, item.Name, id).Scan(&count)
 	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 
@@ -167,28 +119,21 @@ func purchaseProductHandler(c *gin.Context) {
 		return
 	}
 
-	var accolade, achieve_game_mode, achieve_name *string
-	err = txQueryProductStmt.QueryRow(item.Prototype, item.Name).Scan(&item.PurchasePrice, &accolade, &achieve_game_mode, &achieve_name)
+	var accolade, achievementMode, achievementName *string
+	err = tx.Stmt(queryProductStmt).QueryRow(item.Prototype, item.Name).Scan(&item.PurchasePrice, &accolade, &achievementMode, &achievementName)
 
 	if err == sql.ErrNoRows {
 		abortStatusError(c, http.StatusNotFound, ErrProductDoesNotExist)
 		return
 	} else if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 
 	if accolade != nil {
-		txQueryAccoladeStmt := tx.Stmt(queryAccoladeStmt)
-		defer txQueryAccoladeStmt.Close()
-
 		var count int
-		if err = txQueryAccoladeStmt.QueryRow(*accolade, id).Scan(&count); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+		if err = tx.Stmt(queryAccoladeStmt).QueryRow(*accolade, id).Scan(&count); err != nil {
+			abortDatabaseDetail(c, err)
 			return
 		}
 
@@ -198,15 +143,10 @@ func purchaseProductHandler(c *gin.Context) {
 		}
 	}
 
-	if achieve_name != nil && achieve_game_mode != nil {
-		txQueryAchievementClaimedStmt := tx.Stmt(queryAchievementClaimedStmt)
-		defer txQueryAchievementClaimedStmt.Close()
-
+	if achievementName != nil && achievementMode != nil {
 		var count int
-		if err = txQueryAchievementClaimedStmt.QueryRow(achieve_name, achieve_game_mode, id).Scan(&count); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+		if err = tx.Stmt(queryAchievementClaimedStmt).QueryRow(achievementName, achievementMode, id).Scan(&count); err != nil {
+			abortDatabaseDetail(c, err)
 			return
 		}
 
@@ -217,19 +157,15 @@ func purchaseProductHandler(c *gin.Context) {
 	}
 
 	if *item.PurchasePrice > 0 {
-		result, err := txExecReduceGemsStmt.Exec(item.PurchasePrice, id)
+		result, err := tx.Stmt(execReduceGemsStmt).Exec(item.PurchasePrice, id)
 		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+			abortDatabaseDetail(c, err)
 			return
 		}
 
 		affected, err := result.RowsAffected()
 		if err != nil {
-			err = fmt.Errorf("%w: cannot get rows affected: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
+			abortDatabaseDetail(c, fmt.Errorf("cannot get rows affected: %w", err))
 			return
 		}
 
@@ -240,19 +176,15 @@ func purchaseProductHandler(c *gin.Context) {
 	}
 
 	var issued int64
-	if err := txExecInsertItemStmt.QueryRow(item.Prototype, item.Name, id, item.PurchasePrice, accolade).Scan(&issued); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+	if err := tx.Stmt(execInsertItemStmt).QueryRow(item.Prototype, item.Name, id, item.PurchasePrice, accolade).Scan(&issued); err != nil {
+		abortDatabaseDetail(c, err)
 		return
 	}
 
 	item.Issued = time.Unix(issued, 0)
 
 	if err := tx.Commit(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+		abortDatabaseDetail(c, err)
 		return
 	}
 

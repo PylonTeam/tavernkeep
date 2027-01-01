@@ -58,7 +58,7 @@ func matchLogDownloadHandler(c *gin.Context) {
 		return
 	}
 	if err != nil {
-		reportMatchLogDatabaseError(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	key := fmt.Sprintf("match-logs/v2/%d.log", id)
@@ -113,7 +113,7 @@ func matchLogUploadHandler(c *gin.Context) {
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	case err != nil:
-		reportMatchLogDatabaseError(c, err)
+		abortDatabase(c, err)
 		return
 	case owner != official.Fingerprint:
 		abortStatusError(c, http.StatusForbidden, errForeignMatchLog)
@@ -146,17 +146,12 @@ func matchLogUploadHandler(c *gin.Context) {
 		c.Error(err)
 		abortStatusError(c, http.StatusServiceUnavailable, errMatchLogStorage)
 	case err != nil:
-		reportMatchLogDatabaseError(c, err)
+		abortDatabase(c, err)
 	case alreadyStored:
 		c.JSON(http.StatusOK, gin.H{"stored": true})
 	default:
 		c.JSON(http.StatusCreated, gin.H{"stored": true})
 	}
-}
-
-func reportMatchLogDatabaseError(c *gin.Context, err error) {
-	c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-	abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
 }
 
 func storeMatchLog(ctx context.Context, matchID int64, gameMode string, data []byte) (bool, error) {

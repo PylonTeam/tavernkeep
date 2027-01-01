@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -21,8 +20,6 @@ type playerEvent struct {
 	Name    string `json:"name"`
 	SteamID string `json:"steamId"`
 }
-
-var activityID = regexp.MustCompile("^[0-9a-f]{32}$")
 
 // Only Pylon can observe an actual admission or disconnect. A public roster
 // omits spectators, and a timed-out probe says nothing about who left.
@@ -42,7 +39,7 @@ func (p *populationHistory) receiveActivity(c *gin.Context) {
 	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 2048))
 	now := time.Now()
 	if err != nil || !utf8.Valid(body) || json.Unmarshal(body, &e) != nil ||
-		!activityID.MatchString(e.ID) || !validPlayerID(e.SteamID) ||
+		!pylonGUID.MatchString(e.ID) || !validPlayerID(e.SteamID) ||
 		(e.Action != "joined" && e.Action != "left") ||
 		strings.TrimSpace(e.Name) == "" || len(e.Name) > 256 || strings.IndexFunc(e.Name, unicode.IsControl) >= 0 ||
 		e.At < now.Add(-7*24*time.Hour).UnixMilli() || e.At > now.Add(time.Minute).UnixMilli() {

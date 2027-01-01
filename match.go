@@ -175,8 +175,7 @@ func scanMatch(rows *sql.Rows, m *CompletedMatch) error {
 }
 
 func getMatchHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
+	if !checkVersionOne(c) {
 		return
 	}
 
@@ -201,8 +200,7 @@ func getMatchHandler(c *gin.Context) {
 
 	matches, err := loadMatches(c.Request.Context(), query.GameMode, query.ID)
 	if err != nil {
-		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, matches)

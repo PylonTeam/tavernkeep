@@ -6,13 +6,7 @@ import (
 )
 
 func progressAchievementsViaMatch(tx *sql.Tx, m *Match) error {
-	ctx := achievementProgressContext{}
-	ctx.txQueryAchievementDefStmt = tx.Stmt(queryAchievementDefStmt)
-	defer ctx.txQueryAchievementDefStmt.Close()
-	ctx.txQueryAchievementStmt = tx.Stmt(queryAchievementStmt)
-	defer ctx.txQueryAchievementStmt.Close()
-	ctx.txExecAchievementProgressStmt = tx.Stmt(execAchievementProgressStmt)
-	defer ctx.txExecAchievementProgressStmt.Close()
+	ctx := achievementStatements(tx)
 
 	type recordMostKills struct {
 		id    []uint64
@@ -21,7 +15,7 @@ func progressAchievementsViaMatch(tx *sql.Tx, m *Match) error {
 	mostKills := recordMostKills{id: []uint64{}}
 
 	for id, p := range m.Players {
-		if err := progressAchievementsForMatchPlayer(&ctx, m, id, &p); err != nil {
+		if err := progressAchievementsForMatchPlayer(ctx, m, id, &p); err != nil {
 			return err
 		}
 
@@ -40,7 +34,7 @@ func progressAchievementsViaMatch(tx *sql.Tx, m *Match) error {
 		var delta uint32 = 1
 
 		if m.GameMode == "pvpa" {
-			if _, err := progressAchievement(&ctx, id, AchievementRef{Name: "most_kills_in_match", GameMode: "pvpa"}, &delta, false); err != nil && !errors.Is(err, ErrAchievementAlreadyClaimed) {
+			if _, err := progressAchievement(ctx, id, AchievementRef{Name: "most_kills_in_match", GameMode: "pvpa"}, &delta, false); err != nil && !errors.Is(err, ErrAchievementAlreadyClaimed) {
 				return err
 			}
 		}
