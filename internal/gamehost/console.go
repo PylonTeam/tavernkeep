@@ -40,7 +40,10 @@ func ValidateConsole(line string) error {
 
 // The controller holds the instance lock through the acknowledgement. Never
 // retry a command after writing it. A second admin command can undo the first.
-func (s *instance) sendConsole(line string) error {
+func (s *instance) sendConsole(ctx context.Context, line string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := ValidateConsole(line); err != nil {
 		return err
 	}
@@ -48,13 +51,26 @@ func (s *instance) sendConsole(line string) error {
 		return errors.New("Wait until the game is running and ready for console commands.")
 	}
 	deadline := time.Now().Add(1500 * time.Millisecond)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
 	dialer := net.Dialer{Deadline: deadline}
-	conn, err := dialer.DialContext(s.host.ctx, "unix", filepath.Join(s.config.WorldDir, consoleSocket))
+	conn, err := dialer.DialContext(ctx, "unix", filepath.Join(s.config.WorldDir, consoleSocket))
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errors.New("Game console unavailable. Check startup and whether the game is using the updated pylon-host.")
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	defer stop()
 	if err := conn.SetDeadline(deadline); err != nil {
+		return err
+	}
+	// DialContext no longer watches the request once the connection opens.
+	// From the first write onward a lost reply must remain unconfirmed.
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	// One complete line followed by EOF. An interrupted writer must never

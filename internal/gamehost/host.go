@@ -214,6 +214,10 @@ func (h *Host) server(id string, port int) *instance {
 }
 
 func (h *Host) Apply(r Request) (Status, error) {
+	return h.applyContext(h.ctx, r)
+}
+
+func (h *Host) applyContext(ctx context.Context, r Request) (Status, error) {
 	s := h.server(r.Server, r.Port)
 	if s == nil {
 		return Status{}, errors.New("This server is not configured on the Linux host.")
@@ -226,7 +230,7 @@ func (h *Host) Apply(r Request) (Status, error) {
 		return Status{}, errors.New("Unexpected console command.")
 	}
 	s.mu.Lock()
-	result, err := h.applyLocked(s, r)
+	result, err := h.applyLocked(ctx, s, r)
 	limits := s.limits
 	s.mu.Unlock()
 	// Reading devices and filesystems must not hold up lifecycle operations.
@@ -236,9 +240,13 @@ func (h *Host) Apply(r Request) (Status, error) {
 	return result, err
 }
 
-func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
+func (h *Host) applyLocked(ctx context.Context, s *instance, r Request) (Status, error) {
 	if h.ctx.Err() != nil {
 		return Status{}, errors.New("Host is shutting down.")
+	}
+	// A console caller can disconnect while another operation holds the slot.
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
 	}
 	health, err := s.refresh()
 	if err != nil {
@@ -316,7 +324,7 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		if r.Revision != s.revision {
 			return Status{}, errors.New("Server state changed. Refresh and try again.")
 		}
-		if err := s.apply(r, list); err != nil {
+		if err := s.apply(ctx, r, list); err != nil {
 			return Status{}, err
 		}
 		if r.Action == ActionDelete {
@@ -350,13 +358,13 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	return result, nil
 }
 
-func (s *instance) apply(r Request, list []World) error {
+func (s *instance) apply(ctx context.Context, r Request, list []World) error {
 	switch r.Action {
 	case ActionConsole:
 		if r.World != "" || r.Options != nil {
 			return errors.New("Unexpected world settings for a console command.")
 		}
-		return s.sendConsole(r.Command)
+		return s.sendConsole(ctx, r.Command)
 	case ActionStop, ActionRestart:
 		restart := r.Action == ActionRestart
 		if !CanStop(s.state, restart) {

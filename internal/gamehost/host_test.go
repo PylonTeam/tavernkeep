@@ -652,7 +652,7 @@ func TestDeleteRechecksSelectionInsideLock(t *testing.T) {
 	}
 	// Simulate the marker changing between the status scan and lock acquisition.
 	s := h.servers[server.ID]
-	if err := s.apply(del, st.Worlds); err == nil {
+	if err := s.apply(t.Context(), del, st.Worlds); err == nil {
 		t.Fatal("used stale selection")
 	}
 	if s.selected != del.World || s.revision == st.Revision {

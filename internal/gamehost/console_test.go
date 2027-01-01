@@ -1,13 +1,17 @@
 package gamehost
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,6 +101,55 @@ func TestConsoleGuards(t *testing.T) {
 	}
 }
 
+func TestConsoleCanceledBeforeDispatch(t *testing.T) {
+	h, server := fixture(t)
+	unit := stub(h)
+	unit.state = unitStatus{state: "running", invocation: "boot"}
+	r := server.request("console", waitFor(t, h, server, "running"))
+	r.Command = "admin #3"
+	body, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := h.servers[server.ID]
+	for _, step := range []string{"waiting for slot", "refreshing state", "expired deadline"} {
+		t.Run(step, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/control", bytes.NewReader(body))
+			calls := 0
+			h.unit = func(ctx context.Context, id, op string) (unitStatus, error) {
+				calls++
+				if step == "refreshing state" {
+					cancel()
+				}
+				return unit.command(ctx, id, op)
+			}
+			want := context.Canceled
+			wantCalls := 0
+			switch step {
+			case "waiting for slot":
+				slot.mu.Lock()
+				go func() {
+					cancel()
+					slot.mu.Unlock()
+				}()
+			case "refreshing state":
+				wantCalls = 1
+			case "expired deadline":
+				// The controller may receive the POST before it sees the disconnect.
+				req.Header.Set(consoleDeadlineHeader, strconv.FormatInt(time.Now().Add(-time.Second).UnixNano(), 10))
+				want = context.DeadlineExceeded
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), want.Error()) || calls != wantCalls {
+				t.Fatalf("status %d, body %s, unit calls %d", w.Code, w.Body, calls)
+			}
+		})
+	}
+}
+
 func TestLiveConsole(t *testing.T) {
 	t.Setenv("INVOCATION_ID", "current")
 	s := runnerServer(t, "console")
@@ -113,7 +166,14 @@ func TestLiveConsole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: h}
+	deadlines := make(chan string, 1)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case deadlines <- r.Header.Get(consoleDeadlineHeader):
+		default:
+		}
+		h.ServeHTTP(w, r)
+	})}
 	defer server.Close()
 	go server.Serve(l)
 	client := NewClient(path)
@@ -168,8 +228,19 @@ func TestLiveConsole(t *testing.T) {
 	// A replacement may have bound the same path since the systemd query.
 	r := s.request("console", waitFor(t, h, s, "running"))
 	r.Command = "admin Wrong"
-	if _, err := client.Send(ctx, r); err == nil {
+	cutoff := time.Now().Add(3 * time.Second)
+	short, cancel := context.WithDeadline(ctx, cutoff)
+	defer cancel()
+	if _, err := client.Send(short, r); err == nil {
 		t.Fatal("command crossed game invocations")
+	}
+	select {
+	case got := <-deadlines:
+		if got != strconv.FormatInt(cutoff.UnixNano(), 10) {
+			t.Fatalf("missing or incorrect caller deadline: %q", got)
+		}
+	default:
+		t.Fatal("console request did not reach the controller")
 	}
 	unit.mu.Lock()
 	unit.state.invocation = "current"

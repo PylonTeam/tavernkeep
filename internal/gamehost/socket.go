@@ -9,7 +9,13 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"strconv"
 	"time"
+)
+
+const (
+	controlTimeout        = 5 * time.Second
+	consoleDeadlineHeader = "X-Pylon-Console-Deadline"
 )
 
 // ServeHTTP is bound only to the host's group-restricted Unix socket.
@@ -31,7 +37,28 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	result, err := h.Apply(request)
+	ctx := h.ctx
+	if request.Action == ActionConsole {
+		// HTTP propagates a disconnect, but the client's deadline does not
+		// cross the Unix socket. Cap older clients at the same five seconds.
+		deadline := time.Now().Add(controlTimeout)
+		if raw := r.Header.Get(consoleDeadlineHeader); raw != "" {
+			ns, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if d := time.Unix(0, ns); d.Before(deadline) {
+				deadline = d
+			}
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(r.Context(), deadline)
+		defer cancel()
+		stop := context.AfterFunc(h.ctx, cancel)
+		defer stop()
+	}
+	result, err := h.applyContext(ctx, request)
 	if err != nil {
 		if errors.Is(err, ErrUnavailable) {
 			w.WriteHeader(http.StatusServiceUnavailable)
@@ -47,7 +74,7 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 type Client struct{ http *http.Client }
 
 func NewClient(socket string) Client {
-	return Client{&http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	return Client{&http.Client{Timeout: controlTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return new(net.Dialer).DialContext(ctx, "unix", socket)
 		}}}}
@@ -65,6 +92,13 @@ func (c Client) Send(ctx context.Context, r Request) (Status, error) {
 		return Status{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if r.Action == ActionConsole {
+		deadline := time.Now().Add(controlTimeout)
+		if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+			deadline = d
+		}
+		req.Header.Set(consoleDeadlineHeader, strconv.FormatInt(deadline.UnixNano(), 10))
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return Status{}, fmt.Errorf("%w: %w", ErrUnavailable, err)
