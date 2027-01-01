@@ -105,9 +105,11 @@ func matchLogUploadHandler(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	var owner, gameMode string
-	err = db.QueryRowContext(ctx, "SELECT official_identity_fingerprint, game_mode FROM match WHERE id = ?", matchID).
-		Scan(&owner, &gameMode)
+	var owner bool
+	var gameMode string
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(o.host_id = ?, m.official_identity_fingerprint = ?), m.game_mode
+		FROM match m LEFT JOIN match_origin o ON o.match_id = m.id WHERE m.id = ?`,
+		official.HostID, official.Fingerprint, matchID).Scan(&owner, &gameMode)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		c.AbortWithStatus(http.StatusNotFound)
@@ -115,7 +117,7 @@ func matchLogUploadHandler(c *gin.Context) {
 	case err != nil:
 		abortDatabase(c, err)
 		return
-	case owner != official.Fingerprint:
+	case !owner:
 		abortStatusError(c, http.StatusForbidden, errForeignMatchLog)
 		return
 	}

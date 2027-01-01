@@ -74,7 +74,7 @@ func TestGamePurchasesAndRewards(t *testing.T) {
 
 func TestGameDatabaseErrors(t *testing.T) {
 	conn := arenasTestDB(t)
-	arenasTestExec(t, conn, "DROP TABLE profile; DROP TABLE product; DROP TABLE achievement_def; DROP TABLE accolade; DROP TABLE official")
+	arenasTestExec(t, conn, "DROP TABLE profile; DROP TABLE product; DROP TABLE achievement_def; DROP TABLE accolade; DROP TABLE official_host")
 	for _, tc := range []struct {
 		handler gin.HandlerFunc
 		table   string
@@ -83,7 +83,7 @@ func TestGameDatabaseErrors(t *testing.T) {
 		{listProductsHandler, "product"},
 		{getAccoladesHandler, "accolade"},
 		{progressAchievementHandler, "achievement_def"},
-		{officialAuthHandler, "official"},
+		{officialAuthHandler, "official_host"},
 	} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

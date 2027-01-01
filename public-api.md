@@ -236,8 +236,16 @@ Use the same `metrics.match_token` for each attempt at one game. The API
 also recognizes `mapReplayToken` and matches older, tokenless reports by
 their normalized result. Retries from the same official identity and mode
 return 200 with the saved ID. A new match returns 201. Reusing a token for
-a different result returns 409. Receipts start with reports saved after
-this upgrade.
+a different result or changing a bound map GUID returns 409. A retry can
+fill in missing diagnostics and supply the original map GUID while the
+live recording is still available, even after an Adventure backup arrived
+first. Existing private attachments and rewards stay unchanged.
+
+Rotate an official key with `UPDATE official SET key = ? WHERE key = ?`.
+The same row keeps its match receipts and log permissions. A new row is a
+different host even when the display name matches. Upgrade before rotating
+so Tavernkeep can associate earlier receipts with their active keys.
+Matches saved before receipts were introduced cannot be deduplicated.
 
 `POST /match/v2` returns the match ID before the Reese upload completes.
 Read `replayUrl` from match history once storage confirms the upload.

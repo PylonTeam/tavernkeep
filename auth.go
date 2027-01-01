@@ -22,6 +22,7 @@ import (
 type OfficialIdentity struct {
 	Subject     string
 	Fingerprint string
+	HostID      int64
 }
 
 // Only the official table needs the bearer key. Retain the same owner across
@@ -132,9 +133,9 @@ func officialAuthHandler(c *gin.Context) {
 
 	key := strings.TrimPrefix(auth[0], "Bearer ")
 
-	var name string
+	var host OfficialIdentity
 	// Scan releases the connection before downstream handlers begin their transactions.
-	if err := queryOfficialStmt.QueryRowContext(c.Request.Context(), key).Scan(&name); err == sql.ErrNoRows {
+	if err := queryOfficialStmt.QueryRowContext(c.Request.Context(), key).Scan(&host.Subject, &host.HostID); err == sql.ErrNoRows {
 		abortStatusError(c, http.StatusUnauthorized, ErrNoOfficialAuth)
 		return
 	} else if err != nil {
@@ -142,12 +143,13 @@ func officialAuthHandler(c *gin.Context) {
 		return
 	}
 
-	c.Set("official", OfficialIdentity{Subject: name, Fingerprint: officialFingerprint(key)})
+	host.Fingerprint = officialFingerprint(key)
+	c.Set("official", host)
 
 	if hub := sentrygin.GetHubFromContext(c); hub != nil {
 		hub.ConfigureScope(func(scope *sentry.Scope) {
 			scope.SetUser(sentry.User{
-				ID:        name,
+				ID:        host.Subject,
 				IPAddress: c.ClientIP(),
 			})
 		})

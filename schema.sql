@@ -231,10 +231,31 @@ CREATE TABLE IF NOT EXISTS achievement (
 	CONSTRAINT progress_check CHECK (progress > 0)
 );
 
-CREATE TABLE IF NOT EXISTS official (
-	name TEXT NOT NULL,
-	key TEXT NOT NULL
+-- Use an explicit ID so key rotation, VACUUM and logical restores retain
+-- ownership. Keep the two-column official interface for existing operators.
+CREATE TABLE IF NOT EXISTS official_host (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    key TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_official_key ON official_host(key);
+CREATE VIEW IF NOT EXISTS official AS SELECT name, key FROM official_host;
+CREATE TRIGGER IF NOT EXISTS official_insert INSTEAD OF INSERT ON official BEGIN
+    INSERT INTO official_host(name, key) VALUES (NEW.name, NEW.key);
+END;
+CREATE TRIGGER IF NOT EXISTS official_update INSTEAD OF UPDATE ON official BEGIN
+    UPDATE official_host SET name = NEW.name, key = NEW.key WHERE name = OLD.name AND key = OLD.key;
+END;
+CREATE TRIGGER IF NOT EXISTS official_delete INSTEAD OF DELETE ON official BEGIN
+    DELETE FROM official_host WHERE name = OLD.name AND key = OLD.key;
+END;
+
+CREATE TABLE IF NOT EXISTS match_origin (
+    match_id INTEGER PRIMARY KEY REFERENCES match(id) ON DELETE CASCADE,
+    host_id INTEGER NOT NULL,
+    map_token TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_match_origin_map ON match_origin(host_id, map_token) WHERE map_token <> '';
 
 CREATE INDEX IF NOT EXISTS idx_item_owner ON item(owner);
 CREATE INDEX IF NOT EXISTS idx_product_available ON product(available);

@@ -14,6 +14,13 @@ import (
 // Only the official uploader and its per-game GUID can complete a recording.
 type mapReplayKey struct{ owner, token string }
 
+func (host OfficialIdentity) replayKey(token string) mapReplayKey {
+	if host.HostID != 0 {
+		return mapReplayKey{fmt.Sprintf("host:%d", host.HostID), token}
+	}
+	return mapReplayKey{host.Fingerprint, token}
+}
+
 var mapRecordings = replayStore{active: make(map[mapReplayKey]*mapRecording)}
 
 type replayStore struct {
@@ -122,7 +129,7 @@ func (store *replayStore) capture(host OfficialIdentity, token string, first boo
 	if host.Fingerprint == "" || !pylonGUID.MatchString(token) {
 		return
 	}
-	key := mapReplayKey{host.Fingerprint, token}
+	key := host.replayKey(token)
 	now := time.Now()
 	store.mu.Lock()
 	for k, rec := range store.active {
@@ -268,7 +275,7 @@ type completedMap struct {
 }
 
 func (store *replayStore) finish(host OfficialIdentity, token string, start, end time.Time) *completedMap {
-	key := mapReplayKey{host.Fingerprint, token}
+	key := host.replayKey(token)
 	store.mu.Lock()
 	rec := store.active[key]
 	delete(store.active, key)

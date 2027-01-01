@@ -330,12 +330,13 @@ func TestOfficialMapReplayThroughHistory(t *testing.T) {
 	router.POST("/match/:v", requireVersionHandler, officialAuthHandler, recordMatchHandler)
 	router.GET("/admin/map-replays/:id", adminMapReplayHandler)
 	router.GET("/match/:v", corsPublic, requireVersionHandler, getMatchHandler)
+	key := "sample-key"
 	request := func(method, path string, body []byte, want int) []byte {
 		t.Helper()
 		out := httptest.NewRecorder()
 		req := httptest.NewRequest(method, path, bytes.NewReader(body))
 		if method != "GET" {
-			req.Header.Set("Authorization", "Bearer sample-key")
+			req.Header.Set("Authorization", "Bearer "+key)
 			req.Header.Set("Content-Type", "application/json")
 		}
 		router.ServeHTTP(out, req)
@@ -368,9 +369,15 @@ func TestOfficialMapReplayThroughHistory(t *testing.T) {
 		t.Fatal("token entered the live feed")
 	}
 	before := time.Now()
-	body := fmt.Sprintf(`{"start":"2026-01-01T10:00:00.250Z","end":"2026-01-01T10:00:02.250Z","gameMode":"duels",
- "players":{"%d":{"name":"Fixture","team":1,"kills":1,"deaths":0,"winner":true}},"metrics":{"assists_tracked":"true"},"teams":[null,{}],"mapReplayToken":"%s"}`, arenasTestPlayer, sampleReplayToken)
-	response := request("POST", "/match/v1", []byte(body), 201)
+	// A restored Adventure backup reaches the API before the original
+	// report. Only the latter has the playing session's private map GUID.
+	backup := fmt.Sprintf(`{"start":"2026-01-01T10:00:00.250Z","end":"2026-01-01T10:00:02.250Z","gameMode":"pvpa",
+ "players":{"%d":{"name":"Fixture","team":1,"reward":3}},"metrics":{"assists_tracked":"true"},"teams":[null,{}]}`, arenasTestPlayer)
+	request("POST", "/match/v1", []byte(backup), 201)
+	key = "rotated-key"
+	arenasTestExec(t, conn, "UPDATE official SET key=? WHERE key='sample-key'", key)
+	body := backup[:len(backup)-1] + `,"mapReplayToken":"` + sampleReplayToken + `"}`
+	response := request("POST", "/match/v1", []byte(body), 200)
 	if bytes.Contains(response, []byte(sampleReplayToken)) {
 		t.Fatal("exposed match correlation")
 	}

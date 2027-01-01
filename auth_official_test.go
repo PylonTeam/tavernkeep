@@ -32,11 +32,11 @@ func officialAuthTestDatabase(t *testing.T) *sql.DB {
 		conn.Close()
 		db, queryOfficialStmt = oldDB, oldQuery
 	})
-	if _, err := conn.Exec(`CREATE TABLE official (name TEXT NOT NULL, key TEXT NOT NULL);
+	if _, err := conn.Exec(dbSchema + `
 		INSERT INTO official (name, key) VALUES ('Test official server', 'fabricated-test-key')`); err != nil {
 		t.Fatal(err)
 	}
-	query, err = conn.Prepare("SELECT name FROM official WHERE key = ?")
+	query, err = conn.Prepare(queryOfficial)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,10 +36,10 @@ func recordMatchHandler(c *gin.Context) {
 		abortDatabase(c, err)
 		return
 	}
+	if saved.mapReplayToken != "" {
+		publishMapReplay(saved.ID, official, saved.mapReplayToken, saved.Start, saved.End)
+	}
 	if created {
-		if pylonGUID.MatchString(m.mapReplayToken) {
-			publishMapReplay(saved.ID, official, m.mapReplayToken, m.Start, m.End)
-		}
 		invalidateStatsSummary()
 		for id := range saved.Players {
 			steamAvatars.lookup(id)
@@ -134,8 +134,11 @@ func recordMatch(m Match, official OfficialIdentity) (CompletedMatch, bool, erro
 		return CompletedMatch{}, false, err
 	}
 	hash := sha256.Sum256(data)
+	if !pylonGUID.MatchString(m.mapReplayToken) {
+		m.mapReplayToken = ""
+	}
 	token := m.Metrics["match_token"]
-	if token == "" && pylonGUID.MatchString(m.mapReplayToken) {
+	if token == "" {
 		token = m.mapReplayToken
 	}
 
@@ -148,26 +151,53 @@ func recordMatch(m Match, official OfficialIdentity) (CompletedMatch, bool, erro
 	defer tx.Rollback()
 	saved := CompletedMatch{Match: m, OfficialIdentity: official.Subject}
 	var recorded int64
-	var same, unbound bool
-	err = tx.QueryRow(`SELECT m.id, m.recorded, m.replay_url, r.digest = ?1, r.token = ''
+	var same, published bool
+	var priorToken, priorMap string
+	// A mode may supply separate result and recording tokens. Prefer a
+	// conflicting receipt over a digest match so a backup cannot steal a
+	// token already bound to another result. Map recordings belong to
+	// the host across all modes, while report tokens are mode-specific.
+	err = tx.QueryRow(`SELECT m.id, m.recorded, m.replay_url, m.official_identity_subject,
+		r.digest = ?1, r.token, COALESCE(o.map_token, ''),
+		EXISTS(SELECT 1 FROM match_map_replay WHERE match_id = m.id)
 		FROM match_receipt r JOIN match m ON m.id = r.match_id
-		WHERE ((r.digest = ?1 AND (r.token = '' OR ?2 = '')) OR (r.token = ?2 AND ?2 <> ''))
-		AND m.official_identity_fingerprint = ?3 AND m.game_mode = ?4
-		ORDER BY r.token = ?2 DESC, m.id LIMIT 1`,
-		hash[:], token, official.Fingerprint, m.GameMode).Scan(&saved.ID, &recorded, &saved.ReplayUrl, &same, &unbound)
+		LEFT JOIN match_origin o ON o.match_id = m.id
+		WHERE (r.digest = ?1 OR (r.token = ?2 AND ?2 <> '') OR r.match_id IN (
+			SELECT match_id FROM match_origin WHERE host_id = ?5 AND map_token = ?6 AND map_token <> ''))
+		AND COALESCE(NULLIF(o.host_id, 0) = ?5, m.official_identity_fingerprint = ?3)
+		AND (m.game_mode = ?4 OR (o.map_token = ?6 AND ?6 <> ''))
+		ORDER BY r.digest = ?1, r.token = ?2 DESC, m.id LIMIT 1`,
+		hash[:], token, official.Fingerprint, m.GameMode, official.HostID, m.mapReplayToken).
+		Scan(&saved.ID, &recorded, &saved.ReplayUrl, &saved.OfficialIdentity, &same, &priorToken, &priorMap, &published)
 	if err == nil {
-		if !same {
+		if !same || (priorToken != "" && token != "" && priorToken != token) ||
+			(priorMap != "" && m.mapReplayToken != "" && priorMap != m.mapReplayToken) {
 			return CompletedMatch{}, false, errMatchConflict
 		}
-		// An Adventure backup may arrive before the full report. Bind
-		// its token once so later conflicts also return 409.
-		if unbound && token != "" {
+		if priorToken == "" && token != "" {
 			if _, err := tx.Exec("UPDATE match_receipt SET token = ? WHERE match_id = ?", token, saved.ID); err != nil {
 				return CompletedMatch{}, false, err
 			}
-			if err := tx.Commit(); err != nil {
+		}
+		// A backup lacks the private fields. Fill each once, without
+		// running the player, reward or achievement writes again.
+		if priorMap != "" || published {
+			saved.mapReplayToken = ""
+		} else if m.mapReplayToken != "" {
+			if _, err := tx.Exec(`INSERT INTO match_origin(match_id, host_id, map_token) VALUES(?, ?, ?)
+				ON CONFLICT(match_id) DO UPDATE SET map_token = excluded.map_token`,
+				saved.ID, official.HostID, m.mapReplayToken); err != nil {
 				return CompletedMatch{}, false, err
 			}
+		}
+		if len(m.diagnostics) != 0 {
+			if _, err := tx.Exec(`INSERT INTO match_metric(match_id, key, value) VALUES(?, ?, ?)
+				ON CONFLICT(match_id, key) DO NOTHING`, saved.ID, matchDiagnosticsMetric, string(m.diagnostics)); err != nil {
+				return CompletedMatch{}, false, err
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			return CompletedMatch{}, false, err
 		}
 		saved.Recorded = time.Unix(recorded, 0)
 		return saved, false, nil
@@ -179,6 +209,9 @@ func recordMatch(m Match, official OfficialIdentity) (CompletedMatch, bool, erro
 		return CompletedMatch{}, false, err
 	}
 	if _, err := tx.Exec("INSERT INTO match_receipt(match_id, digest, token) VALUES(?, ?, ?)", saved.ID, hash[:], token); err != nil {
+		return CompletedMatch{}, false, err
+	}
+	if _, err := tx.Exec("INSERT INTO match_origin(match_id, host_id, map_token) VALUES(?, ?, ?)", saved.ID, official.HostID, m.mapReplayToken); err != nil {
 		return CompletedMatch{}, false, err
 	}
 	if err := progressAchievementsViaMatch(tx, &saved.Match); err != nil {

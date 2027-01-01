@@ -18,6 +18,10 @@ func openDatabase(path string) (*sql.DB, error) {
 		return nil, err
 	}
 	conn.SetMaxOpenConns(1)
+	if err := upgradeOfficialTable(conn); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("upgrade official hosts: %w", err)
+	}
 	if _, err := conn.Exec(dbSchema); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("initialize schema: %w", err)
@@ -31,6 +35,28 @@ func openDatabase(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("upgrade match owners: %w", err)
 	}
 	return conn, nil
+}
+
+// Move the legacy two-column table before the schema creates a writable
+// view with the same name. Copy the keys and retire the old table atomically.
+func upgradeOfficialTable(conn *sql.DB) error {
+	tx, err := conn.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var legacy bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master
+		WHERE type='table' AND name='official')`).Scan(&legacy); err != nil || !legacy {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE TABLE official_host (
+		id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, key TEXT NOT NULL);
+		INSERT INTO official_host(name, key) SELECT name, key FROM official;
+		DROP TABLE official;`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // A legacy key can itself look like a SHA-256 digest. Commit the marker
@@ -57,15 +83,39 @@ func migrateMatchOwners(db *sql.DB) error {
 	if err != nil {
 		return err
 	}
+	if n, err := result.RowsAffected(); err != nil {
+		return err
+	} else if n != 0 {
+		if _, err := tx.Exec(`UPDATE match SET official_identity_fingerprint =
+			official_fingerprint(CAST(official_identity_fingerprint AS BLOB))`); err != nil {
+			return err
+		}
+	}
+	// Match only the exact credential active at upgrade, never a display
+	// name. A legacy receipt without a match_token used the map GUID.
+	result, err = tx.Exec(`INSERT INTO schema_migration(name) VALUES ('match-origin')
+		ON CONFLICT(name) DO NOTHING`)
+	if err != nil {
+		return err
+	}
 	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	if _, err := tx.Exec(`UPDATE match SET official_identity_fingerprint =
-		official_fingerprint(CAST(official_identity_fingerprint AS BLOB))`); err != nil {
+	if _, err := tx.Exec(`INSERT INTO match_origin(match_id, host_id, map_token)
+		SELECT m.id, h.id, CASE WHEN COALESCE(t.value, '') = '' THEN COALESCE(r.token, '') ELSE '' END
+		FROM match m JOIN (
+			SELECT official_fingerprint(CAST(key AS BLOB)) AS fingerprint, id
+			FROM official_host GROUP BY key HAVING COUNT(*) = 1
+		) h ON h.fingerprint = m.official_identity_fingerprint
+		LEFT JOIN match_receipt r ON r.match_id = m.id
+		LEFT JOIN match_metric t ON t.match_id = m.id AND t.key = 'match_token'
+		WHERE NOT EXISTS (SELECT 1 FROM match_origin WHERE match_id = m.id)`); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
+
+const queryOfficial = `SELECT name, id FROM official_host WHERE key = ? GROUP BY key HAVING COUNT(*) = 1`
 
 var (
 	queryProfileStmt, queryProductsStmt, queryProductStmt               *sql.Stmt
@@ -225,7 +275,7 @@ WHERE prototype = ?
 	prepare(&queryMatchAggregatePlayerItemStatStmt, items+byItem)
 	prepare(&queryMatchAggregateOnePlayerItemStatStmt, items+" AND s.id = ?2"+byItem)
 
-	prepare(&queryOfficialStmt, "SELECT name FROM official WHERE key = ?")
+	prepare(&queryOfficialStmt, queryOfficial)
 
 	if legacyGems {
 		prepare(&execMoveLegacyGemsStmt, "UPDATE profile AS p SET gems = p.gems + legacy.count FROM gem AS legacy WHERE p.id = legacy.id AND p.id = ?;")
