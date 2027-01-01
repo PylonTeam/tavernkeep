@@ -166,6 +166,38 @@ func TestLiveWorldKeepsUp(t *testing.T) {
 	})
 }
 
+func TestLiveSlowViewerResumesAfterQuiet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newLiveFeed()["adventure-1"]
+		s.replaceWorld([]byte("aa"), nil)
+		send := func(n int) {
+			t.Helper()
+			if status := s.apply(liveUpdate{State: []byte("{}"), Tiles: []int{0, n}}); status != 204 {
+				t.Fatal(status)
+			}
+		}
+		send(0)
+		_, next, _ := s.events(-1)
+		for i := range liveChanges + 1 {
+			send(i + 1)
+		}
+		time.Sleep(liveQuiet)
+		quiet, cursor, _ := s.events(next)
+		if quiet.String() != ":\n\n" || cursor != next {
+			t.Fatal("keepalive advanced a quiet viewer")
+		}
+		send(999)
+		events, cursor, _ := s.events(cursor)
+		if strings.Count(events.String(), "event: world") != 1 || strings.Count(events.String(), "event: tiles") != liveChanges ||
+			!strings.HasSuffix(events.String(), "data: [0,999]\n\n") {
+			t.Fatal("lagging viewer missed a world reload or retained change")
+		}
+		if repeated, _, _ := s.events(cursor); repeated.String() != ":\n\ndata: {}\n\n" {
+			t.Fatal("sent tile updates twice")
+		}
+	})
+}
+
 func TestLiveUploadsAreChecked(t *testing.T) {
 	live := newLiveTest(t)
 	live.expect(204, "PUT", "/live/v1/world?port=07777", gzipTiles("aabb"))

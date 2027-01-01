@@ -59,6 +59,41 @@ func TestSpectatorDelay(t *testing.T) {
 	})
 }
 
+func TestSpectatorQueueRejectsWholeUpdates(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now, public := newLiveFeed(), newLiveFeed()
+		s, viewer := now["adventure-1"], public["adventure-1"]
+		s.delay = &liveDelay{target: viewer}
+		api := liveTest{t, gin.New()}
+		api.router.PUT("/live/v1/world", now.putWorld)
+		api.router.PUT("/live/v1", now.putState)
+		api.router.GET("/live/v1/world", public.getWorld)
+		api.sendWorld("aabb")
+		const path = "/live/v1?port=7777"
+		api.expect(400, "PUT", path, `{"state":0,"tiles":[1,0,2,1]}`)
+		for range 511 {
+			api.expect(204, "PUT", path, `{"state":1}`)
+		}
+		api.expect(503, "PUT", path, `{"state":2,"tiles":[0,1]}`)
+		api.expect(503, "PUT", "/live/v1/world?port=7777", gzipTiles("ccdd"))
+		api.expect(404, "GET", "/live/v1/world?id=adventure-1", "")
+		if string(s.state) != "1" || string(s.tiles) != "aabb" {
+			t.Fatal("rejected upload changed the live world")
+		}
+		time.Sleep(spectatorDelay)
+		synctest.Wait()
+		if string(viewer.state) != "1" || string(viewer.tiles) != "aabb" || s.delay.bytes != 0 {
+			t.Fatal("delayed queue lost a change or retained a rejected upload")
+		}
+		api.sendWorld("eeff")
+		time.Sleep(spectatorDelay)
+		synctest.Wait()
+		if string(viewer.tiles) != "eeff" || viewer.state != nil {
+			t.Fatal("a drained queue did not resume with a clean world")
+		}
+	})
+}
+
 func TestSpectatorMatchDelay(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		browser := newServerBrowser("", nil)

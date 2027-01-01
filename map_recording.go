@@ -170,41 +170,50 @@ func (r *mapRecording) append(update liveUpdate) bool {
 		return false
 	}
 
-	var part *mapPart
-	if len(r.parts) > 0 {
-		part = r.parts[len(r.parts)-1]
-	}
-	frame := replayFrame{replaySnapshot: state.replaySnapshot, Tiles: update.Tiles}
-	// The accepted state has already applied this batch. The first snapshot of
-	// each part captures all its changes, so even a direct seek is exact.
-	s := r.source
-	s.mu.Lock()
-	if len(s.tiles) != 2*world.Width*world.Height {
-		s.mu.Unlock()
+	tiles, ok := r.checkpoint(world, state.At)
+	if !ok {
 		return false
 	}
-	if part == nil || r.revision != s.worldRevision || state.At-part.times[0] >= mapPartDuration.Milliseconds() ||
-		r.partSize >= maxMapReplayJSON-(2<<20) || part.data.Len() >= maxMapReplayBytes-(2<<20) {
-		tiles := bytes.Clone(s.tiles)
-		r.revision = s.worldRevision
-		s.mu.Unlock()
+	frame := replayFrame{replaySnapshot: state.replaySnapshot, Tiles: update.Tiles}
+	if tiles != nil {
 		if len(r.parts) >= maxMapParts || !r.closePart() {
 			return false
 		}
-		part = &mapPart{}
+		part := &mapPart{}
 		r.parts = append(r.parts, part)
 		r.zip, _ = gzip.NewWriterLevel(&part.data, gzip.BestSpeed)
 		r.world, r.looks, r.partSize = world, make(map[string]int), 0
-		var buf bytes.Buffer
-		z, _ := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-		z.Write(tiles)
-		z.Close()
-		frame.Checkpoint, frame.Tiles = buf.Bytes(), nil
-	} else {
-		s.mu.Unlock()
+		// The live world already includes this frame's tile changes.
+		frame.Checkpoint, frame.Tiles = compressTiles(tiles), nil
 	}
+	r.recordLooks(&frame)
+	r.lastAt, r.last = state.At, frame.replaySnapshot
+	r.frames++
+	return r.writeFrame(frame, state.At)
+}
 
-	// The look dictionary starts afresh in every part.
+// Validate the live terrain and copy it only at a part boundary. Compression
+// happens after releasing the live feed so viewers can keep reading.
+func (r *mapRecording) checkpoint(world replayWorld, at int64) ([]byte, bool) {
+	s := r.source
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.tiles) != 2*world.Width*world.Height {
+		return nil, false
+	}
+	if len(r.parts) > 0 && r.revision == s.worldRevision {
+		part := r.parts[len(r.parts)-1]
+		if at-part.times[0] < mapPartDuration.Milliseconds() &&
+			r.partSize < maxMapReplayJSON-(2<<20) && part.data.Len() < maxMapReplayBytes-(2<<20) {
+			return nil, true
+		}
+	}
+	r.revision = s.worldRevision
+	return bytes.Clone(s.tiles), true
+}
+
+// Each part gets its own dictionary. Never trust a client-supplied reference.
+func (r *mapRecording) recordLooks(frame *replayFrame) {
 	for i := range frame.Players {
 		p := &frame.Players[i]
 		p.LookRef = 0
@@ -222,12 +231,10 @@ func (r *mapRecording) append(update liveUpdate) bool {
 			r.looks[string(key)] = len(r.looks) + 1
 		}
 	}
-	r.lastAt, r.last = state.At, frame.replaySnapshot
-	r.frames++
-	return r.writeFrame(part, frame, state.At)
 }
 
-func (r *mapRecording) writeFrame(part *mapPart, frame replayFrame, at int64) bool {
+func (r *mapRecording) writeFrame(frame replayFrame, at int64) bool {
+	part := r.parts[len(r.parts)-1]
 	b, err := json.Marshal(frame)
 	if err != nil {
 		return false
@@ -273,7 +280,8 @@ func (store *replayStore) finish(host OfficialIdentity, token string, start, end
 	}
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
-	duration := end.UnixMilli() - start.UnixMilli()
+	from, to := start.UnixMilli(), end.UnixMilli()
+	duration := to - from
 	if rec.closed || len(rec.parts) == 0 || duration <= 0 || duration > int64(24*time.Hour/time.Millisecond) {
 		return nil
 	}
@@ -281,14 +289,14 @@ func (store *replayStore) finish(host OfficialIdentity, token string, start, end
 	// The mode's UTC interval excludes lobby and countdown. Arrival time at
 	// Tavernkeep (including time spent uploading a world or Reese) is irrelevant.
 	first := rec.parts[0].times[0]
-	if first < start.UnixMilli()-1000 || first > start.UnixMilli()+maxMapGap.Milliseconds() ||
-		rec.lastAt < end.UnixMilli()-maxMapGap.Milliseconds() || rec.lastAt > end.UnixMilli()+1000 {
+	if first < from-1000 || first > from+maxMapGap.Milliseconds() ||
+		rec.lastAt < to-maxMapGap.Milliseconds() || rec.lastAt > to+1000 {
 		return nil
 	}
 
 	// Hold the last observed state up to the exact reported end, without
 	// replaying the last batch of changed tiles a second time.
-	if (rec.frames == 1 || rec.lastAt < end.UnixMilli()) && !rec.writeFrame(rec.parts[len(rec.parts)-1], replayFrame{replaySnapshot: rec.last}, end.UnixMilli()) {
+	if (rec.frames == 1 || rec.lastAt < to) && !rec.writeFrame(replayFrame{replaySnapshot: rec.last}, to) {
 		return nil
 	}
 	if !rec.closePart() {
@@ -298,7 +306,7 @@ func (store *replayStore) finish(host OfficialIdentity, token string, start, end
 	var previous int64
 	for i, part := range m.parts {
 		for j, at := range part.times {
-			part.times[j] = min(duration, max(0, at-start.UnixMilli()))
+			part.times[j] = min(duration, max(0, at-from))
 		}
 		if i == 0 {
 			part.times[0] = 0

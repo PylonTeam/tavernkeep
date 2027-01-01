@@ -43,6 +43,9 @@ func (u delayedUpdate) size() int {
 }
 
 func (d *liveDelay) enqueue(u delayedUpdate) bool {
+	if d == nil { // Already playing a delayed upload.
+		return true
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	// Normally about 180 entries per active server. Reject overload so
@@ -60,8 +63,8 @@ func (d *liveDelay) enqueue(u delayedUpdate) bool {
 }
 
 func (d *liveDelay) play() {
-	for {
-		d.mu.Lock()
+	d.mu.Lock()
+	for len(d.pending) > 0 {
 		u := d.pending[0]
 		if wait := time.Until(u.due); wait > 0 {
 			time.AfterFunc(wait, d.play)
@@ -85,10 +88,6 @@ func (d *liveDelay) play() {
 		d.pending[0] = delayedUpdate{}
 		d.pending = d.pending[1:]
 		d.bytes -= u.size()
-		empty := len(d.pending) == 0
-		d.mu.Unlock()
-		if empty {
-			return
-		}
 	}
+	d.mu.Unlock()
 }

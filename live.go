@@ -59,11 +59,15 @@ func newLiveFeed() liveFeed {
 // Live uploads have always accepted numeric ports with leading zeroes.
 func (f liveFeed) sender(c *gin.Context) *liveServer {
 	port, _ := strconv.Atoi(c.Query("port"))
-	if s := f[serverIDByPort[strconv.Itoa(port)]]; s != nil {
-		return s
+	return f.server(c, serverIDByPort[strconv.Itoa(port)])
+}
+
+func (f liveFeed) server(c *gin.Context, id string) *liveServer {
+	s := f[id]
+	if s == nil {
+		c.AbortWithStatus(http.StatusNotFound)
 	}
-	c.AbortWithStatus(http.StatusNotFound)
-	return nil
+	return s
 }
 
 func readLiveTiles(body io.Reader, limit int64) ([]byte, error) {
@@ -107,7 +111,7 @@ func (s *liveServer) replaceWorld(tiles, compressed []byte) int {
 	defer s.zipping.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.delay != nil && !s.delay.enqueue(delayedUpdate{world: compressed}) {
+	if !s.delay.enqueue(delayedUpdate{world: compressed}) {
 		return http.StatusServiceUnavailable
 	}
 	s.zipped, s.tiles = nil, tiles
@@ -162,7 +166,7 @@ func (s *liveServer) apply(update liveUpdate) int {
 			return http.StatusBadRequest
 		}
 	}
-	if s.delay != nil && !s.delay.enqueue(delayedUpdate{update: update}) {
+	if !s.delay.enqueue(delayedUpdate{update: update}) {
 		return http.StatusServiceUnavailable
 	}
 	for change := range slices.Chunk(update.Tiles, 2) {
@@ -189,15 +193,15 @@ func (f liveFeed) watch(c *gin.Context) {
 }
 
 func (f liveFeed) stream(c *gin.Context, auth *webAuth) {
-	s := f[c.Query("id")]
+	s := f.server(c, c.Query("id"))
 	if s == nil {
-		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Accel-Buffering", "no") // Without it nginx holds small events back.
-	for next := -1; ; {
+	next := -1
+	for {
 		// The initial request was authorized by requireAdmin. An open
 		// stream must also stop if the session or admin entry goes away.
 		if auth != nil && c.Writer.Written() && auth.current(c).Role != "admin" {
@@ -205,22 +209,8 @@ func (f liveFeed) stream(c *gin.Context, auth *webAuth) {
 			c.Writer.Flush()
 			return
 		}
-		events := bytes.NewBufferString(":\n\n") // Keeps a quiet connection open.
-		s.mu.Lock()
-		updated := s.updated
-		if time.Since(s.at) < liveQuiet {
-			fmt.Fprintf(events, "data: %s\n\n", s.state)
-			if next < s.first {
-				events.WriteString("event: world\ndata: load\n\n")
-				// The world can be liveZipAge old, so start with every change still here.
-				next = s.first
-			}
-			for _, tiles := range s.changes[next-s.first:] {
-				fmt.Fprintf(events, "event: tiles\ndata: %s\n\n", tiles)
-			}
-			next = s.first + len(s.changes)
-		}
-		s.mu.Unlock()
+		events, cursor, updated := s.events(next)
+		next = cursor
 		if _, err := events.WriteTo(c.Writer); err != nil {
 			return
 		}
@@ -234,10 +224,30 @@ func (f liveFeed) stream(c *gin.Context, auth *webAuth) {
 	}
 }
 
+// Read the events and subscribe to the next update under the same lock.
+// A slow network write must never block the next upload.
+func (s *liveServer) events(next int) (*bytes.Buffer, int, <-chan struct{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	events := bytes.NewBufferString(":\n\n") // Keep quiet connections open.
+	if time.Since(s.at) >= liveQuiet {
+		return events, next, s.updated
+	}
+	fmt.Fprintf(events, "data: %s\n\n", s.state)
+	if next < s.first {
+		events.WriteString("event: world\ndata: load\n\n")
+		// The cached world can be liveZipAge old. Include every retained change.
+		next = s.first
+	}
+	for _, tiles := range s.changes[next-s.first:] {
+		fmt.Fprintf(events, "event: tiles\ndata: %s\n\n", tiles)
+	}
+	return events, s.first + len(s.changes), s.updated
+}
+
 func (f liveFeed) getWorld(c *gin.Context) {
-	s := f[c.Query("id")]
+	s := f.server(c, c.Query("id"))
 	if s == nil {
-		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}
 	body := s.zip()
@@ -264,10 +274,14 @@ func (s *liveServer) zip() []byte {
 		return nil
 	}
 	s.zippedAt = time.Now()
+	s.zipped = compressTiles(tiles)
+	return s.zipped
+}
+
+func compressTiles(tiles []byte) []byte {
 	var out bytes.Buffer
 	zip, _ := gzip.NewWriterLevel(&out, gzip.BestSpeed)
 	zip.Write(tiles)
 	zip.Close()
-	s.zipped = out.Bytes()
-	return s.zipped
+	return out.Bytes()
 }

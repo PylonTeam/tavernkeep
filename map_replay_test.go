@@ -142,6 +142,35 @@ func TestRecordMapReplay(t *testing.T) {
 	}
 }
 
+func TestMapReplayRejectsMismatchedWorld(t *testing.T) {
+	host := OfficialIdentity{Fingerprint: "fixture"}
+	start := time.Unix(100, 0)
+	for _, tc := range []struct {
+		name  string
+		tiles int
+		state string
+	}{
+		{"wrong tile count", 6, sampleMapState},
+		{"same tile count, different shape", 4, strings.Replace(sampleMapState, `"width":2,"height":2`, `"width":4,"height":1`, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := replayStore{active: map[mapReplayKey]*mapRecording{}}
+			s := &liveServer{}
+			sample := func(second int, first bool, count int, state string) {
+				s.replaceWorld(make([]byte, count*2), nil)
+				u := liveUpdate{State: []byte(fmt.Sprintf(state, start.UnixMilli()+int64(second)*1000))}
+				store.capture(host, sampleReplayToken, first, s, u)
+			}
+			sample(0, true, 4, sampleMapState)
+			sample(1, false, tc.tiles, tc.state)
+			sample(2, true, 4, sampleMapState)
+			if store.finish(host, sampleReplayToken, start, start.Add(3*time.Second)) != nil {
+				t.Fatal("resumed an invalid recording at a later checkpoint")
+			}
+		})
+	}
+}
+
 func TestInterruptedMapNotAdvertised(t *testing.T) {
 	host := OfficialIdentity{Fingerprint: "test"}
 	server := &liveServer{tiles: make([]byte, 8)}
