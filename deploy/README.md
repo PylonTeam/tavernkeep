@@ -1,7 +1,21 @@
 # Running the game servers
 
-Use **Host** on the website or the [pylon CLI](pylon-cli.md) over SSH.
-See [Mod deployments](deployments.md) to update a gamemode.
+Sign in with Steam on [Servers](https://emyhrberg.github.io/PylonWebsite/#servers),
+select a server and open **Server Manager → Host**. Website admins can use
+**Start**, **Stop** and **Restart**. Check **Info** for players first.
+Stopping or restarting disconnects everyone and discards any temporary arena.
+
+To update a whole gamemode, open **Deployments** at the bottom of the server
+list. Pick the mode. Use **Add mod** for a `.tmod` or select the gear, edit the
+settings and choose **Save config**. Open **Review changes** to check the
+shared draft, then confirm the mode, for example **Deploy to Adventure**.
+Each server loads the release on its next start. See [Mod deployments](deployments.md)
+for [access requirements](deployments.md#host-setup), builds and rollback.
+
+Over SSH, run `pylon status` to check all servers. Use the
+[pylon CLI](pylon-cli.md) for individual commands such as `pylon stop adventure-1`.
+
+## Host setup
 
 For setup, upgrades and moving to another machine, follow
 [PylonInfrastructure](https://github.com/PylonTeam/PylonInfrastructure#readme).
@@ -18,15 +32,21 @@ Tavernkeep and the CLI over `/run/pylon-host/control.sock`. Anyone with socket
 access can control every game. Each game runs in its own systemd service,
 such as `pylon-game@adventure-1.service`.
 
-All games and the world generator share `/pylon/tModLoader/<version>/`.
+All games read `/pylon/serverconfig.txt` and share the tModLoader install
+at `/pylon/tModLoader/<version>/` with the world generator.
 Each game keeps its own logs, mods, configs and worlds in `/pylon/servers/<id>/`.
 The generator uses a temporary save. Adventure loads only AtlasGen and its
 config during generation. The game loads the full package at startup.
 
 ## Worlds
 
-Stop the game before switching worlds. Choose an existing world in **Host**
-or generate one, then start the game. Generation selects the new world.
+Stop the game before switching worlds. In **Host**, pick an existing save
+under **Select world** and press **Start**.
+
+For a new Adventure world, leave the suggested name untouched under
+**Create new world**. The website reserves `Adventure_<next match number>`
+when generation begins. Choose **Create world**, wait for the new save to
+be selected, then press **Start**.
 Only one generation runs at a time across the host. Restarting the controller
 cancels it.
 
@@ -60,6 +80,15 @@ generation if it finds an old world there. It never picks a version for you.
 3. Verify the copies against the originals. Move the old directories to your
    backup storage. Run `pylon worlds <id> --ids`, then `pylon select <id> <world>`
    to record the new ID. Confirm the selection before starting the game.
+
+## Backups
+
+The scheduled database backup excludes game saves. With the game stopped,
+back up the complete `/pylon/servers/<id>/` directory, including hidden files,
+`Worlds/` and the characters in `ErkySSC/`. The server's `.pylon-backups/`
+holds files replaced during package installation. Preserve the Adventure
+archive ZIPs and [gamemode releases](deployments.md#releases-and-rollback)
+separately.
 
 ## Recovery
 
