@@ -8,15 +8,16 @@ Run `pylon help` over SSH for a short command list. Use `pylon help logs` or `py
 pylon status
 pylon status duels-1
 pylon worlds adventure-1
+pylon worlds adventure-1 --ids
 pylon logs adventure-1 -f
 pylon help select
 ```
 
 - `status` shows the live world while running and the selected save while stopped. A dash means unavailable. Counts are cached, so always assume someone may be connected.
-- `status duels-1` also shows the save ID. When the live world differs from the launch save, both names appear. Duels can launch from `duelstest2` and load `Arenas` for play.
-- `worlds` marks the selected launch save with `*`. Older saves can share a name. The displayed ID tells them apart. Tab completes server IDs and world names in Bash, or the ID when a name is shared or contains spaces.
+- `status duels-1` includes the save ID and available CPU, RAM and restart counts. When the live world differs from the launch save, both names appear.
+- `worlds` lists the saves in `/pylon/servers/<id>/Worlds/`, newest first. Times are in UTC. The selected save has a green `*`. An ID column appears for duplicate names or with `--ids`. Bash completes server IDs and world names, using the ID for ambiguous names or names with spaces.
 - Logs come from the individual game's systemd journal. The line limit applies before filtering common config, private and polling messages. Treat log output as private. Ctrl-C ends follow mode.
-- Status uses a table in a terminal and stacks fields in narrow windows. Pipes and files get plain text. Set `NO_COLOR=1` for a monochrome table. Reload Bash suggestions with `source <(pylon completion bash)`.
+- Status and world lists adapt to the terminal width. Pipes and files get plain text. Set `NO_COLOR=1` for a monochrome table. Reload Bash suggestions with `source <(pylon completion bash)`.
 
 ## Operate
 

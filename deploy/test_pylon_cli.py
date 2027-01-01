@@ -147,6 +147,13 @@ def smoke(binary, root, socket, controller):
     assert "Save ID" in output and FIRST[:12] in output and FIRST not in output, output
     output = run("worlds", GAME)
     assert "Adventure_205" in output and "Adventure_206" in output, output
+    assert FIRST[:12] not in output and "(UTC)" not in output and "╭" not in output, output
+    output = run("worlds", GAME, "--ids")
+    assert FIRST[:12] in output and SECOND[:12] in output, output
+    terminal = run("worlds", GAME, answer="")
+    assert "╭" in terminal and "Saved" in terminal and "(UTC)" not in terminal, terminal
+    assert "*" in terminal and "\x1b[32m" in terminal, terminal
+    assert "--ids" in run("help", "worlds")
     assert run("__complete").splitlines() == sorted(PORTS)
     assert run("__complete", GAME).splitlines() == ["Adventure_205", "Adventure_206"]
     help_text = run("help")

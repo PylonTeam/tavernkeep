@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Manage gamemode releases through the same private controller as Tavernkeep.
 
-python deploy.py init adventure --save /pylon/servers/adventure-1/save
+python deploy.py init adventure --save ./import/adventure
 python deploy.py --ssh operator@host stage adventure Mod.tmod Mod_Config.json
 python deploy.py --ssh operator@host deploy adventure
 
@@ -11,13 +11,16 @@ gamemode's pack. Changes take effect on the next start.
 
 import argparse
 import json
+import os
 import re
 import secrets
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 SOCKET = "/run/pylon-host/control.sock"
@@ -58,7 +61,7 @@ def initial_files(save):
     enabled = mods / "enabled.json"
     if (mods.is_symlink() or configs.is_symlink() or enabled.is_symlink()
             or not enabled.is_file() or enabled.stat().st_size > 1 << 20):
-        raise ValueError("Use a save with real mod and config files.")
+        raise ValueError("Use an unpacked pack with regular files and Mods/enabled.json.")
     names = json.loads(enabled.read_text(encoding="utf-8-sig"))
     if not isinstance(names, list) or not names or not all(isinstance(n, str) and MOD.fullmatch(n) for n in names):
         raise ValueError("Invalid Mods/enabled.json.")
@@ -105,16 +108,54 @@ def post(ssh, fields, files):
         return request(ssh, body=body, boundary=boundary)
 
 
+def table(header, rows):
+    if not rows:
+        return
+    widths = [max(map(len, column)) for column in zip(header, *rows)]
+    terminal = sys.stdout.isatty() and os.environ.get("TERM") != "dumb"
+    if not terminal:
+        for row in [header, *rows]:
+            print("  ".join(value.ljust(w) for value, w in zip(row, widths)).rstrip())
+        return
+
+    columns = shutil.get_terminal_size().columns
+    if sum(widths) + 3 * len(header) + 1 > columns:
+        label = max(map(len, header)) + 2
+        for i, row in enumerate(rows):
+            if i:
+                print()
+            for key, value in zip(header, row):
+                print(textwrap.fill(value, width=max(columns, label + 1),
+                                    initial_indent=key.ljust(label), subsequent_indent=" " * label))
+        return
+
+    def line(left, middle, right):
+        print(left + middle.join("─" * (w + 2) for w in widths) + right)
+
+    line("╭", "┬", "╮")
+    for i, row in enumerate([header, *rows]):
+        print("│ " + " │ ".join(value.ljust(w) for value, w in zip(row, widths)) + " │")
+        if i == 0:
+            line("├", "┼", "┤")
+    line("╰", "┴", "╯")
+
+
 def summary(view):
     print(f'{view["mode"]}  revision {view["revision"][:12]}')
     for label, package in (("default", view["active"]), ("staged", view.get("staged"))):
         if package:
-            print(f'{label} {package["id"][:12]}  {len(package["configs"])} configs')
-            for mod in package["mods"]:
-                print(f'  {mod["name"]} {mod["version"]}  {mod["hash"][:12]}')
-    for row in view["servers"]:
-        installed = row.get("installed", {}).get("id", "unknown")
-        print(f'{row["id"]}  installed {installed[:12]}  next start {view["active"]["id"][:12]}')
+            print(f'\n{label} {package["id"][:12]}  {len(package["configs"] or [])} configs')
+            table(("Mod", "Version", "State", "Hash"), [
+                (mod["name"], mod["version"], state, mod["hash"][:12])
+                for key, state in (("mods", "on"), ("disabled", "off"))
+                for mod in package.get(key) or []
+            ])
+    if view["servers"]:
+        print()
+        table(("Server", "Installed", "Next start"), [
+            (row["id"], (row.get("installed") or {}).get("id", "unknown")[:12], view["active"]["id"][:12])
+            for row in view["servers"]
+        ])
 
 
 def main(argv=None):
@@ -131,7 +172,8 @@ def main(argv=None):
         if name in ("stage", "discard", "deploy"):
             cmd.add_argument("--revision", help="Require a revision prefix from status (8+ characters)")
         if name == "init":
-            cmd.add_argument("--save", required=True, type=Path)
+            cmd.add_argument("--save", required=True, type=Path,
+                             help="Unpacked directory with Mods/enabled.json, mod files and optional ModConfigs")
         elif name == "stage":
             cmd.add_argument("files", nargs="+", type=Path)
         elif name == "deploy":

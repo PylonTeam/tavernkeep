@@ -59,6 +59,9 @@ done
 check "$world" select adventure-1 0
 check 'abcdef012345' select adventure-1 a
 check 'Adventure_208' select adventure-1 Adv
+check '--ids --help' worlds adventure-1 ''
+check '--ids' worlds adventure-1 --i
+check '' worlds adventure-1 --ids ''
 check "$world" --config 'host config' --socket /tmp/host.sock select adventure-1 012
 check 'status start stop restart logs worlds select generate help' --config 'host config' --socket /tmp/host.sock ''
 check '' select --bad ''

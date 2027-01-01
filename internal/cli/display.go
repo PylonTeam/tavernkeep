@@ -135,7 +135,10 @@ func plainTable() table.Writer {
 }
 
 func (a app) renderStatus(rows []table.Row) string {
-	header := table.Row{"Server", "State", "Port", "Players", "Uptime", "World"}
+	return a.renderTable(table.Row{"Server", "State", "Port", "Players", "Uptime", "World"}, rows)
+}
+
+func (a app) renderTable(header table.Row, rows []table.Row) string {
 	t := plainTable()
 	if a.width > 0 {
 		t.SetStyle(table.StyleRounded)
@@ -148,9 +151,20 @@ func (a app) renderStatus(rows []table.Row) string {
 	if a.width == 0 || text.StringWidthWithoutEscSequences(first) <= a.width {
 		return output
 	}
-	// Stack fields on narrow terminals instead of cutting off the world name.
+	return a.stackFields(header, rows)
+}
+
+// Keep long values readable on narrow terminals and preserve the plain
+// key/value format for redirected single-server details.
+func (a app) stackFields(header table.Row, rows []table.Row) string {
 	stack := plainTable()
-	stack.SetColumnConfigs([]table.ColumnConfig{{Number: 2, WidthMax: max(8, a.width-9)}})
+	if a.width > 0 {
+		labelWidth := 0
+		for _, label := range header {
+			labelWidth = max(labelWidth, text.StringWidthWithoutEscSequences(label.(string)))
+		}
+		stack.SetColumnConfigs([]table.ColumnConfig{{Number: 2, WidthMax: max(1, a.width-labelWidth-2)}})
+	}
 	for i, row := range rows {
 		if i > 0 {
 			stack.AppendRow(table.Row{"", ""})
@@ -164,7 +178,11 @@ func (a app) renderStatus(rows []table.Row) string {
 
 func (a app) status(ctx context.Context, list []server, probes map[server]probe, detail bool) error {
 	var rows []table.Row
-	info := plainTable()
+	var labels, details table.Row
+	addDetail := func(label, value string) {
+		labels = append(labels, label)
+		details = append(details, value)
+	}
 	var errs []error
 	for _, s := range list {
 		st, err := a.read(ctx, s)
@@ -201,20 +219,20 @@ func (a app) status(ctx context.Context, list []server, probes map[server]probe,
 		}
 		if detail {
 			if st.State == "running" && selected(st) != world {
-				info.AppendRow(table.Row{"Launch save", selected(st)})
+				addDetail("Launch save", selected(st))
 			}
 			if st.Selected != "" {
-				info.AppendRow(table.Row{"Save ID", worldIDs(st)[st.Selected]})
+				addDetail("Save ID", worldIDs(st)[st.Selected])
 			}
 			if h := st.Health; h != nil {
 				if h.CPUPercent != nil {
-					info.AppendRow(table.Row{"CPU", fmt.Sprintf("%.1f%%", *h.CPUPercent)})
+					addDetail("CPU", fmt.Sprintf("%.1f%%", *h.CPUPercent))
 				}
 				if h.MemoryBytes != nil {
-					info.AppendRow(table.Row{"RAM", fmt.Sprintf("%.1f MiB", float64(*h.MemoryBytes)/(1<<20))})
+					addDetail("RAM", fmt.Sprintf("%.1f MiB", float64(*h.MemoryBytes)/(1<<20)))
 				}
 				if h.Restarts != nil {
-					info.AppendRow(table.Row{"Restarts", fmt.Sprint(*h.Restarts)})
+					addDetail("Restarts", fmt.Sprint(*h.Restarts))
 				}
 			}
 		}
@@ -225,8 +243,12 @@ func (a app) status(ctx context.Context, list []server, probes map[server]probe,
 	if _, err := fmt.Fprintln(a.out, a.renderStatus(rows)); err != nil {
 		return err
 	}
-	if info.Length() > 0 {
-		if _, err := fmt.Fprintln(a.out, info.Render()); err != nil {
+	if len(details) > 0 {
+		render := a.renderTable
+		if a.width == 0 {
+			render = a.stackFields
+		}
+		if _, err := fmt.Fprintln(a.out, render(labels, []table.Row{details})); err != nil {
 			return err
 		}
 	}
@@ -254,7 +276,7 @@ func worldIDs(st gamehost.Status) map[string]string {
 // Tab only inserts names that need no shell quoting.
 var plainName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
 
-func (a app) worlds(st gamehost.Status, complete bool) error {
+func (a app) worlds(st gamehost.Status, complete, showIDs bool) error {
 	if st.Problem != "" && !complete {
 		fmt.Fprintln(a.errOut, clean(st.Problem))
 	}
@@ -264,27 +286,43 @@ func (a app) worlds(st gamehost.Status, complete bool) error {
 		}
 		return nil
 	}
-	ids := worldIDs(st)
-	t := plainTable()
-	t.AppendHeader(table.Row{"", "ID", "Saved (UTC)", "Size", "World"})
+	names := make(map[string]int, len(st.Worlds))
 	for _, w := range st.Worlds {
-		id := ids[w.ID]
-		if complete {
-			if _, err := resolveWorld(st.Worlds, w.Name); err == nil && plainName.MatchString(w.Name) {
-				id = w.Name
-			}
-			fmt.Fprintln(a.out, id)
-			continue
+		names[w.Name]++
+		if names[w.Name] > 1 {
+			showIDs = true
 		}
-		mark := " "
-		if w.ID == st.Selected {
-			mark = "*"
-		}
-		t.AppendRow(table.Row{mark, id, time.UnixMilli(w.Updated).UTC().Format("2006-01-02 15:04"), fmt.Sprintf("%.1f MiB", float64(w.Bytes)/(1<<20)), clean(w.Name)})
 	}
+	ids := worldIDs(st)
 	if complete {
+		for _, w := range st.Worlds {
+			item := ids[w.ID]
+			if names[w.Name] == 1 && plainName.MatchString(w.Name) {
+				item = w.Name
+			}
+			fmt.Fprintln(a.out, item)
+		}
 		return nil
 	}
-	_, err := fmt.Fprintln(a.out, t.Render())
+	header := table.Row{"World", "Saved", "Size"}
+	if showIDs {
+		header = append(header, "ID")
+	}
+	rows := make([]table.Row, 0, len(st.Worlds))
+	for _, w := range st.Worlds {
+		name := "  " + clean(w.Name)
+		if w.ID == st.Selected {
+			name = "* " + clean(w.Name)
+			if a.color {
+				name = "\033[32m" + name + "\033[0m"
+			}
+		}
+		row := table.Row{name, time.UnixMilli(w.Updated).UTC().Format("2006-01-02 15:04"), fmt.Sprintf("%.1f MiB", float64(w.Bytes)/(1<<20))}
+		if showIDs {
+			row = append(row, ids[w.ID])
+		}
+		rows = append(rows, row)
+	}
+	_, err := fmt.Fprintln(a.out, a.renderTable(header, rows))
 	return err
 }

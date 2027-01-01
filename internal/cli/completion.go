@@ -50,6 +50,9 @@ _pylon() {
         id=${COMP_WORDS[i+1]}
         [[ $id =~ ^[a-z][a-z0-9-]{0,62}$ ]] || return 0
         case $cmd in
+            worlds)
+                (( remaining == 2 )) || return 0
+                choices=(--ids --help) ;;
             select)
                 (( remaining == 2 )) || return 0
                 while IFS= read -r item; do

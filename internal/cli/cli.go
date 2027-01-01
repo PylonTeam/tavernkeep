@@ -39,7 +39,7 @@ var help = map[string]string{
 	"stop":       "pylon stop <server> [--yes]\nDisconnects players. --yes skips confirmation.\n",
 	"restart":    "pylon restart <server> [--yes]\nDisconnects players. --yes skips confirmation.\n",
 	"logs":       logsHelp,
-	"worlds":     "pylon worlds <server>\n* marks the save used at startup.\n",
+	"worlds":     "pylon worlds <server> [--ids]\n* marks the save used at startup. Times are in UTC.\nIDs appear when names repeat. Use --ids to always show them.\n",
 	"select":     "pylon select <server> <world>\nChoose a save by name while stopped. Use the ID from pylon worlds if several share a name.\n",
 	"generate":   generateHelp,
 	"completion": "source <(pylon completion bash)\n",
@@ -138,7 +138,7 @@ func (a app) run(ctx context.Context, args []string) error {
 		return err
 	}
 	// Check the entire action before contacting the controller.
-	yes := false
+	yes, showIDs := false, false
 	var options worldgen.Options
 	switch cmd {
 	case "status", "__complete":
@@ -150,7 +150,12 @@ func (a app) run(ctx context.Context, args []string) error {
 		if len(args) != 1 && !yes {
 			return fmt.Errorf("usage: pylon %s <server> [--yes]", cmd)
 		}
-	case "start", "worlds":
+	case "worlds":
+		showIDs = len(args) == 2 && args[1] == "--ids"
+		if len(args) != 1 && !showIDs || strings.HasPrefix(args[0], "-") {
+			return errors.New("usage: pylon worlds <server> [--ids]")
+		}
+	case "start":
 		if len(args) != 1 {
 			return fmt.Errorf("usage: pylon %s <server>", cmd)
 		}
@@ -209,7 +214,7 @@ func (a app) run(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		return a.worlds(st, cmd == "__complete")
+		return a.worlds(st, cmd == "__complete", showIDs)
 	case "select":
 		return a.change(ctx, s, cmd, args[1], false)
 	case "generate":

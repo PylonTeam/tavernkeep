@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import shlex
 import tempfile
 import unittest
@@ -108,8 +109,38 @@ class OperatorTests(unittest.TestCase):
             ("revision", None, b"revision-123456")]])
         self.assertIn("default bbbbbbbbbbbb", summary)
         self.assertNotIn("staged", summary)
-        self.assertEqual(summary.count("installed aaaaaaaaaaaa  next start bbbbbbbbbbbb"), 2)
-        self.assertIn("adventure-3  installed unknown  next start bbbbbbbbbbbb", summary)
+        self.assertEqual([row.split() for row in summary.splitlines()[-4:]], [
+            ["Server", "Installed", "Next", "start"],
+            ["adventure-1", "aaaaaaaaaaaa", "bbbbbbbbbbbb"],
+            ["adventure-2", "aaaaaaaaaaaa", "bbbbbbbbbbbb"],
+            ["adventure-3", "unknown", "bbbbbbbbbbbb"],
+        ])
+
+    def test_status_tables_show_draft_and_assignments_separately(self):
+        self.view["staged"].update(
+            mods=[{"name": "PylonPlayerBars", "version": "2.3.4", "hash": "c" * 40}],
+            disabled=[{"name": "AtlasGen", "version": "11.1", "hash": "d" * 40}],
+            configs=None,
+        )
+        self.view["servers"][1].pop("installed")
+        plain = self.cli("status", "adventure")
+        self.assertNotIn("╭", plain)
+        self.assertIn("staged bbbbbbbbbbbb", plain)
+        self.assertIn("adventure-2  unknown       aaaaaaaaaaaa", plain)
+        mod, disabled = (row for row in plain.splitlines() if row.startswith(("Pylon", "Atlas")))
+        self.assertEqual(mod.index("2.3.4"), disabled.index("11.1"))
+        self.assertEqual(mod.index("cccccccccccc"), disabled.index("dddddddddddd"))
+        self.assertIn("off", disabled)
+        for width in (80, 32):
+            with redirect_stdout(io.StringIO()) as out, patch.object(out, "isatty", return_value=True), \
+                    patch.dict(os.environ, TERM="xterm", COLUMNS=str(width)):
+                deploy.main(["status", "adventure"])
+            lines = out.getvalue().splitlines()
+            self.assertTrue(all(len(line) <= width for line in lines), lines)
+            self.assertIn("PylonPlayerBars", out.getvalue())
+            self.assertIn("unknown", out.getvalue())
+            self.assertEqual(out.getvalue().count("╭"), 2 if width == 80 else 0)
+        self.assertFalse(self.actions)
 
     def test_reject_deploy_without_draft_or_for_single_servers(self):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

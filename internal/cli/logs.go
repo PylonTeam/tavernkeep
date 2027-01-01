@@ -92,7 +92,7 @@ func runLogs(ctx context.Context, id string, args []string, out, errOut io.Write
 
 var (
 	journalANSI    = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
-	journalPrivate = regexp.MustCompile(`(?i)launch parameters|command line|/pylon/(?:secrets|keys)/` +
+	journalPrivate = regexp.MustCompile(`(?i)launch parameters|command line|/pylon/(?:secrets|keys|config/official|backend/secret)/` +
 		`|(?:^|\s)-{1,2}(?:official|pass|config)\b|\b(?:authorization|bearer|cookie)\b` +
 		`|\b[\w-]*(?:password|passwd|secret|token|(?:api|official)[ _-]?key)\b`)
 	journalConfig = regexp.MustCompile(`(?i)server[ _-]?config|modconfigs?\b|(?:^|:\s*)(?:[{}"]|\[\s*["{]|[a-z_]\w*\s*=)`)

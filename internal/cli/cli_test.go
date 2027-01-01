@@ -189,7 +189,7 @@ func TestWorldSelectionAndCompletion(t *testing.T) {
 	var out strings.Builder
 	st := gamehost.Status{State: "stopped", Revision: "v1", Selected: id, Worlds: worlds}
 	a := app{out: &out, errOut: io.Discard}
-	if err := a.worlds(st, true); err != nil || out.String() != id+"\n"+other+"\nAdventure_208\n"+spaced[:12]+"\n" {
+	if err := a.worlds(st, true, false); err != nil || out.String() != id+"\n"+other+"\nAdventure_208\n"+spaced[:12]+"\n" {
 		t.Fatalf("ambiguous completion: %q, %v", out.String(), err)
 	}
 	var writes int
@@ -329,10 +329,10 @@ func TestDuelsLiveWorldAndLaunchSave(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := a.worlds(st, false); err != nil {
+	if err := a.worlds(st, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(strings.TrimSpace(out.String()), "ID ") || !strings.Contains(out.String(), "\n*") || !strings.Contains(out.String(), "duelstest2") {
+	if !strings.HasPrefix(out.String(), "WORLD ") || !strings.Contains(out.String(), "\n*") || !strings.Contains(out.String(), "duelstest2") {
 		t.Fatalf("saved worlds: %q", out.String())
 	}
 }

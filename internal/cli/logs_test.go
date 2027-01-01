@@ -60,6 +60,10 @@ func TestJournalHidesPrivateDataAndPolling(t *testing.T) {
 	for _, line := range []string{
 		"[tML]: Parsed Launch Parameters: -server -pass test",
 		"dotnet tModLoader.dll -official /etc/pylon/keys/game",
+		"reading /pylon/keys/game",
+		"reading /pylon/secrets/game",
+		"reading /pylon/config/official/shared.txt",
+		"reading /pylon/backend/secret/admin_steam_ids.txt",
 		"Authorization: Bearer test",
 		"client accessToken=test",
 		"client_secret: test",
