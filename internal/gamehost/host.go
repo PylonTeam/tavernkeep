@@ -62,6 +62,7 @@ type Status struct {
 	StagePercent   *int               `json:"stagePercent,omitempty"`
 	StageDetail    string             `json:"stageDetail,omitempty"`
 	Generation     *worldgen.Progress `json:"generation,omitempty"`
+	Operation      *Operation         `json:"operation,omitempty"`
 	Selected       string             `json:"selected"`
 	Worlds         []World            `json:"worlds"`
 	CanGenerate    bool               `json:"canGenerate"`
@@ -92,6 +93,7 @@ type instance struct {
 	invocation                         string
 	pending                            bool
 	generation                         *worldgen.Progress
+	operation                          *Operation
 	sample                             cpuSample
 	cpu                                *float64
 	specs                              specCache
@@ -182,6 +184,9 @@ func (s *instance) transition(state, problem string) {
 
 func (s *instance) refresh() (*Health, error) {
 	if s.pending {
+		if s.state == "stopping" || s.state == "restarting" {
+			s.observeStop(false)
+		}
 		s.limits = unitLimits{}
 		return nil, nil
 	}
@@ -189,6 +194,12 @@ func (s *instance) refresh() (*Health, error) {
 	if err != nil {
 		log.Printf("%s: %v", s.config.ID, err)
 		return nil, ErrUnavailable
+	}
+	// systemd can clear InvocationID after a crash. Retain the identity
+	// just for the final read of this runner's stage timestamps.
+	startupInvocation := u.invocation
+	if startupInvocation == "" && IsStopped(u.state) {
+		startupInvocation = s.invocation
 	}
 	if s.state != u.state || s.invocation != u.invocation {
 		problem := ""
@@ -201,6 +212,7 @@ func (s *instance) refresh() (*Health, error) {
 		s.transition(u.state, problem)
 		s.invocation = u.invocation
 	}
+	s.observeStartup(startupInvocation)
 	s.limits = u.limits
 	return s.health(u, time.Now(), monotonicMicros()), nil
 }
@@ -337,6 +349,7 @@ func (h *Host) applyLocked(ctx context.Context, s *instance, r Request) (Status,
 	startup := s.startup()
 	result.Stage, result.StagePercent, result.StageDetail = startup.stage, startup.percent, startup.detail
 	result.Generation = s.generation
+	result.Operation = s.operation.snapshot()
 	if selectionErr != nil && result.Problem == "" && r.Action != ActionSelect {
 		result.Problem = selectionErr.Error()
 	}
@@ -459,6 +472,7 @@ func (s *instance) apply(ctx context.Context, r Request, list []World) error {
 		}
 		s.pending = true
 		s.transition("generating", "")
+		s.operation = newOperation("generate", nowMS())
 		s.generation = &worldgen.Progress{Evil: r.Options.Evil}
 		s.host.jobs.Add(1)
 		go s.runGeneration(*r.Options, release)
@@ -486,10 +500,16 @@ func (s *instance) start(list []World) error {
 		if w.ID != s.selected {
 			continue
 		}
-		if _, err := s.host.unit(s.host.ctx, s.config.ID, "start"); err != nil {
-			log.Printf("%s: %v", s.config.ID, err)
-			return errors.New("Could not start the game service. Check its journal and start limit.")
+		if !s.operation.running() || s.operation.Kind != "restart" {
+			s.operation = newOperation("start", nowMS())
 		}
+		if _, err := s.host.unit(s.host.ctx, s.config.ID, "start"); err != nil {
+			s.operation.finish("failed", nowMS())
+			log.Printf("%s: %v", s.config.ID, err)
+			s.problem = "Could not start the game service. Check its journal and start limit."
+			return errors.New(s.problem)
+		}
+		s.invocation = ""
 		s.transition("starting", "")
 		s.remember("running")
 		return nil
@@ -509,6 +529,7 @@ func (s *instance) remember(state string) {
 // Keep stop asynchronous. systemctl stop waits for the wrapper to finish saving.
 // A requested restart only starts a replacement after a clean stop.
 func (s *instance) requestStop(restart bool) {
+	s.beginStop(restart)
 	s.pending = true
 	if restart {
 		s.transition("restarting", "")
@@ -523,12 +544,19 @@ func (s *instance) requestStop(restart bool) {
 		_, err := s.host.unit(s.host.ctx, s.config.ID, "stop")
 		var u unitStatus
 		if err == nil {
+			s.mu.Lock()
+			s.observeStop(true)
+			s.mu.Unlock()
 			u, err = s.host.unit(s.host.ctx, s.config.ID, "show")
 		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		if err != nil {
+			s.observeStop(false)
+		}
 		s.pending = false
 		if err != nil || u.state != "stopped" || u.result != "success" {
+			s.operation.finish("failed", nowMS())
 			if err != nil {
 				log.Printf("%s: could not confirm game stop: %v", s.config.ID, err)
 			} else {
@@ -541,13 +569,21 @@ func (s *instance) requestStop(restart bool) {
 		}
 		s.invocation = u.invocation
 		s.transition("stopped", s.problem)
-		if !restart || s.host.ctx.Err() != nil {
+		if !restart {
+			s.operation.finish("complete", nowMS())
 			return
 		}
+		if s.host.ctx.Err() != nil {
+			s.operation.finish("cancelled", nowMS())
+			return
+		}
+		s.operation.advance("service", nowMS())
 		list, err := worlds(s.config.WorldDir)
 		if err != nil || !s.portFree() {
+			s.operation.finish("failed", nowMS())
 			s.problem = "Restart blocked. Check the world directory and game port."
 		} else if err := s.start(list); err != nil {
+			s.operation.finish("failed", nowMS())
 			s.problem = err.Error()
 		}
 	}()

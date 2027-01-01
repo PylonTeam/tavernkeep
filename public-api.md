@@ -132,6 +132,15 @@ during transitions. States are `stopped`, `starting`, `running`, `stopping`,
 `restarting`, `generating` and `crashed`. Running means the service is active.
 Use a fresh server probe to determine whether players can connect.
 
+The optional admin-only `operation` holds the current or most recent
+`start`, `stop`, `restart` or `generate` run for this slot. Its `id` stays
+stable as the revision changes. Use `serverNow`, `startedAt` and optional
+`endedAt` (Unix milliseconds) for timers. A run can be `running`, `complete`,
+`failed` or `cancelled`. Ordered `steps` have an ID, label, state and their
+own observed times. Pending and skipped steps have no measured duration.
+`estimated` marks inferred stages or pass ranges. Reopening the page
+retrieves the same run until another replaces it or the controller restarts.
+
 During generation, `generation` contains `evil`, the current pass `message`,
 and `overall` and `current` percentages from 0 to 100. An empty message means
 the generator is preparing. The optional `passes` list preserves order and
@@ -474,8 +483,12 @@ checks the controller once a second for changed game console sockets.
 A change triggers a fresh game probe for that slot, bypassing backoff.
 This covers both CLI and website actions. After a restart, wait for
 the new game's delayed sample before showing its scoreboard.
-HTTP responses use `no-store`. Refresh visible pages about every 15
-seconds and stop in the background.
+During host actions the optional `transition` field can be `starting`,
+`stopping` or `restarting`. It expires after five seconds without a host
+update. It never replaces the probed `state` or advances delayed match data.
+HTTP responses use `no-store`. The visible Servers page polls the list every
+two seconds, or every second during transitions. Detail and other views
+normally refresh every 15 seconds. Hidden tabs pause polling.
 
 ### Population history
 

@@ -69,7 +69,7 @@ func withWorld(cfg Config, id string, use func(*instance, string) error) error {
 	return use(s, file)
 }
 
-func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
+func (s *instance) runGame(ctx context.Context, packRoot, file string) (result error) {
 	if file == "" {
 		return errors.New("select an available world before starting")
 	}
@@ -77,10 +77,19 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 		return fmt.Errorf("game port %d is in use", s.config.Port)
 	}
 	id := os.Getenv("INVOCATION_ID")
+	clock := runnerClock{Invocation: id, Times: make(map[string]int64)}
+	defer func() {
+		if result != nil {
+			clock.mark(s, "failed")
+		} else {
+			clock.mark(s, "exited")
+		}
+	}()
 	ready := make(chan struct{}, 1)
 	output := &startupOutput{report: func(step startupStep) {
 		if id != "" {
 			// Progress is advisory. It must never prevent starting or saving.
+			clock.mark(s, step.stage)
 			_ = s.store(progressFile, id+" "+step.marker())
 			if step.stage == "ready" {
 				ready <- struct{}{}
@@ -140,6 +149,7 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 			return fmt.Errorf("%s exited unexpectedly", s.config.ID)
 		case <-ctx.Done():
 			closeConsole()
+			clock.mark(s, "saving")
 			_, writeErr := input.Write(worldgen.ConsoleInput("exit\n"))
 			// Even a failed write must not release the world while tML is alive.
 			if err := <-done; err != nil {

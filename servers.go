@@ -65,6 +65,7 @@ type serverRow struct {
 	WorldName        string       `json:"worldName,omitempty"`
 	WorldGeneratedAt int64        `json:"worldGeneratedAt,omitempty"`
 	State            string       `json:"state"`
+	Transition       string       `json:"transition,omitempty"`
 	Players          *int         `json:"players"`
 	Capacity         *int         `json:"capacity"`
 	CheckedAt        time.Time    `json:"checkedAt"`
@@ -101,6 +102,8 @@ type serverBrowser struct {
 	expires    time.Time
 	refreshing chan struct{}
 	history    []serverSample
+	hints      [len(communityServers)]string
+	hintsUntil time.Time
 }
 
 type serverSample struct {
@@ -143,8 +146,17 @@ func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 	if delayed {
 		rows = b.spectatorRows(rows, time.Now())
 	}
+	// Host actions are current even for spectators. Only attach these to the
+	// response copy, keeping the probe cache and delayed match history intact.
+	b.mu.Lock()
+	hints := b.hints
+	fresh := time.Now().Before(b.hintsUntil)
+	b.mu.Unlock()
 	if known {
 		row := rows[index]
+		if fresh {
+			row.Transition = hints[index]
+		}
 		if row.Match != nil {
 			match := *row.Match
 			match.Players = slices.Clone(match.Players)
@@ -158,6 +170,9 @@ func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 	}
 	list := serverList{Servers: slices.Clone(rows)}
 	for i, row := range list.Servers {
+		if fresh {
+			list.Servers[i].Transition = hints[i]
+		}
 		if row.State == "online" || row.State == "full" {
 			list.OnlineServers++
 		}
@@ -196,11 +211,13 @@ func (b *serverBrowser) monitor(ctx context.Context) {
 // Both the CLI and the website start games through the same controller.
 // Check cheap socket metadata there, without running systemctl or reading
 // game files as the API user. Keep normal polling if the host is down.
-func (b *serverBrowser) watchReadiness(ctx context.Context, read func(context.Context) (map[string]int64, error)) {
+func (b *serverBrowser) watchReadiness(ctx context.Context, read func(context.Context) (gamehost.Readiness, error)) {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var seen [len(communityServers)]int64
 	var remaining [len(communityServers)]int
+	var last [len(communityServers)]string
+	var lastSeen [len(communityServers)]time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -211,13 +228,30 @@ func (b *serverBrowser) watchReadiness(ctx context.Context, read func(context.Co
 		if err != nil {
 			continue
 		}
+		var hints [len(communityServers)]string
+		for id, hint := range ready.Transitions {
+			if i, ok := serverIndexByID[id]; ok {
+				switch hint {
+				case "starting", "stopping", "restarting":
+					hints[i] = hint
+					lastSeen[i] = time.Now()
+				case "busy":
+					// A status request briefly holds this instance's lock.
+					if time.Since(lastSeen[i]) < 5*time.Second {
+						hints[i] = last[i]
+					}
+				}
+			}
+		}
 		var changed map[int]int64
-		for id, stamp := range ready {
+		for id, stamp := range ready.Sockets {
 			i, ok := serverIndexByID[id]
 			if !ok {
 				continue
 			}
-			if stamp != seen[i] {
+			// A save can outlast the first retries. Recheck when the controller
+			// finishes even if the socket was already closed.
+			if stamp != seen[i] || (last[i] != "" && hints[i] == "") {
 				seen[i], remaining[i] = stamp, 4
 			}
 			if remaining[i] > 0 {
@@ -228,20 +262,25 @@ func (b *serverBrowser) watchReadiness(ctx context.Context, read func(context.Co
 				remaining[i]--
 			}
 		}
-		if len(changed) == 0 {
-			continue
-		}
-		rows := b.refreshSlots(ctx, changed)
-		if rows == nil {
-			return
-		}
-		// The listening port can briefly outlive the socket during save.
-		// Bound retries even if a crashed wrapper left a stale socket.
-		for i, stamp := range changed {
-			if online := rows[i].State == "online" || rows[i].State == "full"; online == (stamp != 0) {
-				remaining[i] = 0
+		if len(changed) > 0 {
+			rows := b.refreshSlots(ctx, changed)
+			if rows == nil {
+				return
+			}
+			// The listening port can briefly outlive the socket during save.
+			// Bound retries even if a crashed wrapper left a stale socket.
+			for i, stamp := range changed {
+				if online := rows[i].State == "online" || rows[i].State == "full"; online == (stamp != 0) {
+					remaining[i] = 0
+				}
 			}
 		}
+		last = hints
+		// Let old hints expire if the controller stops answering. Publish
+		// completed transitions only after the final probe has finished.
+		b.mu.Lock()
+		b.hints, b.hintsUntil = hints, time.Now().Add(5*time.Second)
+		b.mu.Unlock()
 	}
 }
 

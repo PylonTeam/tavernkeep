@@ -27,17 +27,30 @@ func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == "/readiness" {
 		// The wrapper creates this socket at "Server started" and removes
 		// it before exit. Only send hints. The game probe confirms status.
-		ready := make(map[string]int64, len(h.servers))
+		ready := Readiness{Sockets: make(map[string]int64, len(h.servers))}
+		withTransitions := r.URL.Query().Get("transitions") == "1"
+		if withTransitions {
+			ready.Transitions = make(map[string]string)
+		}
 		for id, s := range h.servers {
 			info, err := os.Lstat(filepath.Join(s.config.WorldDir, consoleSocket))
 			switch {
 			case errors.Is(err, os.ErrNotExist):
-				ready[id] = 0
+				ready.Sockets[id] = 0
 			case err == nil && info.Mode()&os.ModeSocket != 0:
-				ready[id] = info.ModTime().UnixNano()
+				ready.Sockets[id] = info.ModTime().UnixNano()
+			}
+			if withTransitions {
+				if hint := s.transitionHint(); hint != "" {
+					ready.Transitions[id] = hint
+				}
 			}
 		}
-		json.NewEncoder(w).Encode(ready)
+		if withTransitions {
+			json.NewEncoder(w).Encode(ready)
+		} else {
+			json.NewEncoder(w).Encode(ready.Sockets)
+		}
 		return
 	}
 	if r.URL.Path == "/deployments" {
@@ -100,21 +113,31 @@ func NewClient(socket string) Client {
 
 var ErrUnavailable = errors.New("The Linux host is unavailable. Check its state before trying again.")
 
-// Readiness returns the current console socket timestamp per slot, or zero
-// for a closed socket. Omit inaccessible slots instead of guessing.
-func (c Client) Readiness(ctx context.Context) (map[string]int64, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://host/readiness", nil)
+// Readiness contains console socket timestamps (zero for a closed socket)
+// and coarse action names. Never forward the host operation or its details.
+type Readiness struct {
+	Sockets     map[string]int64  `json:"sockets"`
+	Transitions map[string]string `json:"transitions,omitempty"`
+}
+
+func (c Client) Readiness(ctx context.Context) (Readiness, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://host/readiness?transitions=1", nil)
 	if err != nil {
-		return nil, err
+		return Readiness{}, err
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return Readiness{}, err
 	}
 	defer res.Body.Close()
-	var ready map[string]int64
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&ready) != nil {
-		return nil, ErrUnavailable
+	var ready Readiness
+	data, err := io.ReadAll(io.LimitReader(res.Body, 8193))
+	if err != nil || len(data) > 8192 || res.StatusCode != http.StatusOK || json.Unmarshal(data, &ready) != nil {
+		return Readiness{}, ErrUnavailable
+	}
+	// Older controllers ignore the query parameter and return the bare map.
+	if ready.Sockets == nil && (json.Unmarshal(data, &ready.Sockets) != nil || ready.Sockets == nil) {
+		return Readiness{}, ErrUnavailable
 	}
 	return ready, nil
 }

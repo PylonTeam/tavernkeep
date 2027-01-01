@@ -239,6 +239,12 @@ func TestRunGame(t *testing.T) {
 	if b, err := os.ReadFile(filepath.Join(s.WorldDir, progressFile)); err != nil || string(b) != "test-boot world 82%\n" {
 		t.Fatalf("missing startup snapshot: %q, %v", b, err)
 	}
+	slot := &instance{config: s}
+	events := slot.runnerTimes("test-boot")
+	if events["preparing"] == 0 || events["launching"] < events["preparing"] || events["saving"] < events["launching"] ||
+		events["exited"] < events["saving"] || slot.runnerTimes("stale") != nil {
+		t.Fatalf("missing or stale real process timestamps: %+v", events)
+	}
 }
 
 func TestRunGameFailures(t *testing.T) {
@@ -249,7 +255,13 @@ func TestRunGameFailures(t *testing.T) {
 		{"unexpected", 0}, {"crash", 7}, {"save-error", 8},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			err := runFixtureGame(t, runnerServer(t, tc.mode), tc.mode == "save-error")
+			t.Setenv("INVOCATION_ID", "test-failure")
+			s := runnerServer(t, tc.mode)
+			err := runFixtureGame(t, s, tc.mode == "save-error")
+			events := (&instance{config: s}).runnerTimes("test-failure")
+			if events["failed"] == 0 || events["exited"] != 0 {
+				t.Fatalf("unreported runner failure: %+v", events)
+			}
 			var exit *exec.ExitError
 			if tc.code == 0 {
 				if err == nil || !strings.Contains(err.Error(), "unexpected") || errors.As(err, &exit) {

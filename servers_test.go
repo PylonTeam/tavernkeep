@@ -15,6 +15,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"resin/tavernkeep/internal/gamehost"
+
 	"github.com/gin-gonic/gin"
 )
 
@@ -319,8 +321,8 @@ func TestReadinessRefresh(t *testing.T) {
 		}
 		var stamp atomic.Int64
 		go b.monitor(t.Context())
-		go b.watchReadiness(t.Context(), func(context.Context) (map[string]int64, error) {
-			return map[string]int64{"adventure-1": stamp.Load(), "unknown": 42}, nil
+		go b.watchReadiness(t.Context(), func(context.Context) (gamehost.Readiness, error) {
+			return gamehost.Readiness{Sockets: map[string]int64{"adventure-1": stamp.Load(), "unknown": 42}}, nil
 		})
 		synctest.Wait()
 		if row := b.snapshot(t.Context())[0]; row.retryDelay == 0 {
@@ -389,6 +391,105 @@ func TestReadinessDuringProbe(t *testing.T) {
 		if row := b.snapshot(t.Context())[0]; row.State != "online" || row.session != 42 || calls.Load() != 2 {
 			t.Fatalf("lost change during refresh: %+v, calls %d", row, calls.Load())
 		}
+	})
+}
+
+func TestReadinessTransitions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newServerBrowser("", nil)
+		var online atomic.Bool
+		b.probe = func(_ context.Context, address, _ string) serverProbeResult {
+			if address == "127.0.0.1:7777" && online.Load() {
+				return serverProbeResult{State: "online", Details: &serverDetails{
+					Mods:  []serverMod{{Name: "PvPAdventure"}},
+					Match: &serverMatch{StageID: "playing"},
+				}}
+			}
+			return serverProbeResult{State: "refused"}
+		}
+		r := gin.New()
+		r.GET("/servers/v1", b.delayed)
+		r.GET("/admin/servers/v1", b.handle)
+		get := func(admin, detail bool) serverRow {
+			t.Helper()
+			url := "/servers/v1"
+			if admin {
+				url = "/admin" + url
+			}
+			if detail {
+				url += "?id=adventure-1"
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, url, nil))
+			var row serverRow
+			if detail {
+				if err := json.Unmarshal(w.Body.Bytes(), &row); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var list serverList
+				if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil || len(list.Servers) != len(communityServers) || list.Servers[1].Transition != "" {
+					t.Fatalf("invalid list or leaked hint: %s", w.Body)
+				}
+				row = list.Servers[0]
+			}
+			if !admin && (row.Match != nil || row.MatchDelay != 90) {
+				t.Fatal("exposed undelayed scoreboard")
+			}
+			return row
+		}
+		type signal struct {
+			stamp int64
+			hint  string
+		}
+		var current atomic.Pointer[signal]
+		set := func(stamp int64, hint string) { current.Store(&signal{stamp, hint}) }
+		set(0, "starting")
+		go b.watchReadiness(t.Context(), func(context.Context) (gamehost.Readiness, error) {
+			s := current.Load()
+			if s.hint == "error" {
+				return gamehost.Readiness{}, gamehost.ErrUnavailable
+			}
+			return gamehost.Readiness{Sockets: map[string]int64{"adventure-1": s.stamp},
+				Transitions: map[string]string{"adventure-1": s.hint, "adventure-2": "sensitive operation detail"}}, nil
+		})
+		synctest.Wait()
+		check := func(want, state string) {
+			t.Helper()
+			time.Sleep(time.Second)
+			synctest.Wait()
+			for _, admin := range []bool{false, true} {
+				for _, detail := range []bool{false, true} {
+					row := get(admin, detail)
+					if row.Transition != want || row.State != state || row.CheckedAt.Location() != time.UTC {
+						t.Fatalf("wanted %q, %q, UTC timestamp, got %+v", want, state, row)
+					}
+				}
+			}
+			if b.snapshot(t.Context())[0].Transition != "" || b.history[0].rows[0].Transition != "" {
+				t.Fatal("transition modified cached probes or spectator history")
+			}
+		}
+		check("starting", "refused")
+		set(0, "busy")
+		check("starting", "refused")
+		online.Store(true)
+		set(1, "")
+		check("", "online")
+		set(1, "restarting")
+		check("restarting", "online")
+		set(0, "stopping")
+		for range 5 {
+			check("stopping", "online")
+		}
+		online.Store(false)
+		set(0, "")
+		check("", "refused") // Socket retries expired before the save finished.
+		set(0, "starting")
+		check("starting", "refused")
+		set(0, "error")
+		time.Sleep(5 * time.Second)
+		check("", "refused")
 	})
 }
 

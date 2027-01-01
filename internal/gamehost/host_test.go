@@ -244,6 +244,9 @@ func TestGenerationAndRollback(t *testing.T) {
 	if now.Revision != busy.Revision || now.Generation == nil || now.Generation.Overall != 36.2 || now.Generation.Current != 77 || busy.Generation.Message != "" {
 		t.Fatalf("bad progress snapshot: %+v", now)
 	}
+	if now.Operation.ID != busy.Operation.ID || now.Operation.Kind != "generate" || now.Operation.Steps[1].State != "running" || busy.Operation.Steps[1].State != "pending" {
+		t.Fatalf("generation timing lost or mutated: %+v", now.Operation)
+	}
 	if _, err := h.Apply(s.request("start", busy)); err == nil {
 		t.Fatal("started during world generation")
 	}
@@ -251,6 +254,9 @@ func TestGenerationAndRollback(t *testing.T) {
 	next := waitFor(t, h, s, "stopped")
 	if len(next.Worlds) != 3 || next.Selected == st.Selected || next.Problem != "" || next.Generation != nil {
 		t.Fatal(next)
+	}
+	if next.Operation.State != "complete" || next.Operation.ID != now.Operation.ID || next.Operation.Steps[len(next.Operation.Steps)-1].State != "complete" {
+		t.Fatalf("world selection was not included in timing: %+v", next.Operation)
 	}
 	for _, ext := range []string{".wld", ".twld"} {
 		b, _ := os.ReadFile(filepath.Join(s.WorldDir, "First"+ext))
@@ -276,6 +282,9 @@ func TestGenerationAndRollback(t *testing.T) {
 	failed := waitFor(t, h, s, "stopped")
 	if failed.Selected != st.Selected || failed.Problem == "" || len(failed.Worlds) != 3 || failed.Generation != nil {
 		t.Fatal(failed)
+	}
+	if failed.Operation.ID == next.Operation.ID || failed.Operation.State != "failed" || failed.Operation.Steps[1].State != "failed" {
+		t.Fatalf("lost generation failure: %+v", failed.Operation)
 	}
 }
 
@@ -374,6 +383,10 @@ func TestSocketAndRaces(t *testing.T) {
 	if (<-results == nil) == (<-results == nil) {
 		t.Fatal("expected exactly one accepted start")
 	}
+	status, err := client.Send(context.Background(), s.request("read", Status{}))
+	if err != nil || status.Operation == nil || status.Operation.Kind != "start" || len(status.Operation.Steps) == 0 {
+		t.Fatalf("missing controller timeline: %+v, %v", status.Operation, err)
+	}
 	h.Close()
 	if f.operations() != "start" {
 		t.Fatal("controller shut down a game", f.operations())
@@ -439,6 +452,9 @@ func TestFailedSaveBlocksRestart(t *testing.T) {
 	st := waitFor(t, h, s, "crashed")
 	if st.Problem == "" || f.operations() != "start,stop" {
 		t.Fatalf("restart after save failure: %+v %v", st, f.operations())
+	}
+	if st.Operation.State != "failed" || st.Operation.Kind != "restart" || st.Operation.Steps[3].State != "skipped" {
+		t.Fatalf("failed save permitted a startup step: %+v", st.Operation)
 	}
 }
 

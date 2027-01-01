@@ -187,9 +187,11 @@ func (s *instance) generate(options worldgen.Options) error {
 		}
 		pack = s.packDir
 	}
+	s.generationStep("generate")
 	err = s.host.generate(ctx, stage, options, *s.host.config.Generator, pack, func(progress worldgen.Progress) {
 		s.mu.Lock()
 		s.generation = &progress
+		s.operation.generationProgress(progress, nowMS())
 		s.mu.Unlock()
 	})
 	if err != nil {
@@ -198,6 +200,7 @@ func (s *instance) generate(options worldgen.Options) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	s.generationStep("verify")
 	list, err := worlds(stage)
 	if err != nil || len(list) != 1 || list[0].Name != options.Name {
 		return fmt.Errorf("missing completed world")
@@ -213,6 +216,9 @@ func (s *instance) generate(options worldgen.Options) error {
 	}
 	// Keep the world lock, but allow progress reads while compressing. The
 	// old saves stay playable if archiving or publishing the new pair fails.
+	if s.archiveDir() != "" {
+		s.generationStep("archive")
+	}
 	archived, err := s.archiveWorlds(ctx, options.Name)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errArchive, err)
@@ -223,6 +229,7 @@ func (s *instance) generate(options worldgen.Options) error {
 	}
 	// A link never replaces an existing save. The picker only lists a .wld,
 	// so its sidecar goes first.
+	s.generationStep("select")
 	source, target := filepath.Join(stage, options.Name), filepath.Join(s.config.WorldDir, options.Name)
 	if err := os.Link(source+".twld", target+".twld"); err != nil {
 		return err
@@ -267,6 +274,13 @@ func (s *instance) runGeneration(options worldgen.Options, release func()) {
 	release()
 	s.pending = false
 	s.transition("stopped", "")
+	if errors.Is(err, context.Canceled) {
+		s.operation.finish("cancelled", nowMS())
+	} else if err != nil {
+		s.operation.finish("failed", nowMS())
+	} else {
+		s.operation.finish("complete", nowMS())
+	}
 	switch {
 	case errors.Is(err, errArchiveCleanup):
 		log.Printf("%s: %v", s.config.ID, err)

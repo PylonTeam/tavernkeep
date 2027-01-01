@@ -2,12 +2,15 @@ package gamehost
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 // The wrapper and controller exchange one invocation-scoped snapshot. Old
@@ -58,6 +61,14 @@ func startupTask(stage, value string) startupStep {
 }
 
 func (s *instance) startup() startupStep {
+	step := s.startupMarker()
+	if step.stage == "ready" {
+		return startupStep{}
+	}
+	return step
+}
+
+func (s *instance) startupMarker() startupStep {
 	if s.state != "running" || s.invocation == "" {
 		return startupStep{}
 	}
@@ -72,10 +83,64 @@ func (s *instance) startup() startupStep {
 	}
 	stage, value, _ := strings.Cut(marker, " ")
 	step := startupTask(stage, value)
-	if stage == "ready" || !slices.Contains(startupOrder, stage) || step.marker() != marker {
+	if !slices.Contains(startupOrder, stage) || step.marker() != marker {
 		return startupStep{}
 	}
 	return step
+}
+
+// Keep the legacy current-stage file for older controllers. This second
+// atomic snapshot holds just the first timestamp for each real transition.
+const runnerTimeFile = ".pylon-step-times"
+
+type runnerClock struct {
+	mu         sync.Mutex
+	Invocation string
+	Times      map[string]int64
+}
+
+// Startup output is read concurrently with a shutdown request.
+func (clock *runnerClock) mark(s *instance, event string) {
+	if clock.Invocation == "" {
+		return
+	}
+	clock.mu.Lock()
+	defer clock.mu.Unlock()
+	if clock.Times[event] != 0 || (clock.Times["saving"] != 0 && slices.Contains(startupOrder, event)) {
+		return
+	}
+	clock.Times[event] = nowMS()
+	if data, err := json.Marshal(clock); err == nil {
+		_ = s.store(runnerTimeFile, string(data))
+	}
+}
+
+func (s *instance) runnerTimes(invocation string) map[string]int64 {
+	if invocation == "" {
+		return nil
+	}
+	path := filepath.Join(s.config.WorldDir, runnerTimeFile)
+	const maxBytes = 1024
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > maxBytes {
+		return nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	var clock runnerClock
+	if err != nil || len(data) > maxBytes || json.Unmarshal(data, &clock) != nil || clock.Invocation != invocation {
+		return nil
+	}
+	now := nowMS()
+	for id, at := range clock.Times {
+		if at <= 0 || at > now || (!slices.Contains(startupOrder, id) && id != "saving" && id != "exited" && id != "failed") {
+			return nil
+		}
+	}
+	return clock.Times
 }
 
 type startupOutput struct {

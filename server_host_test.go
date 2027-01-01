@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -183,6 +184,8 @@ func TestAdventurePreflight(t *testing.T) {
 func TestAdminHostProgress(t *testing.T) {
 	f := newWebAuthFixture(t)
 	h := &testHost{snapshot: &gamehost.Status{Revision: "r", State: "generating", Worlds: []gamehost.World{},
+		Operation: &gamehost.Operation{ID: "op", Kind: "generate", State: "running", StartedAt: 100, ServerNow: 500,
+			Steps: []gamehost.OperationStep{{ID: "pass-2", Label: "Passes 2–3", State: "running", StartedAt: 210, Estimated: true}}},
 		Generation: &worldgen.Progress{Overall: 47.8, Current: 52.9, Message: "Making the world bloody", Evil: "crimson"}}}
 	registerServerHost(f.adminRoutes, f.auth, h)
 	admin := f.signIn(t, webAdminID)
@@ -196,7 +199,13 @@ func TestAdminHostProgress(t *testing.T) {
 	if body := read(); !strings.Contains(body, `"generation":{"message":"Making the world bloody","overall":47.8,"current":52.9,"evil":"crimson"}`) || strings.Contains(body, "nextName") {
 		t.Fatal(body)
 	}
-	h.snapshot.State, h.snapshot.Stage, h.snapshot.Generation = "running", "mods", nil
+	var view gamehost.Status
+	if err := json.Unmarshal([]byte(read()), &view); err != nil || view.Operation == nil || view.Operation.ID != "op" ||
+		view.Operation.ServerNow != 500 || len(view.Operation.Steps) != 1 || !view.Operation.Steps[0].Estimated ||
+		view.Operation.Steps[0].StartedAt != 210 {
+		t.Fatalf("lost host operation: %+v, %v", view.Operation, err)
+	}
+	h.snapshot.State, h.snapshot.Stage, h.snapshot.Generation, h.snapshot.Operation = "running", "mods", nil, nil
 	if body := read(); !strings.Contains(body, `"stage":"mods"`) || strings.Contains(body, "generation") {
 		t.Fatal(body)
 	}

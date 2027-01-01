@@ -33,6 +33,38 @@ func TestValidateConsole(t *testing.T) {
 	}
 }
 
+type readinessTransport struct{ handler http.Handler }
+
+func (rt readinessTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	rec := httptest.NewRecorder()
+	rt.handler.ServeHTTP(rec, req)
+	return rec.Result(), nil
+}
+
+func TestReadinessRollingUpgrade(t *testing.T) {
+	h, slot := fixture(t)
+	s := h.servers[slot.ID]
+	s.transition("stopping", "private failure message")
+	old := httptest.NewRecorder()
+	h.ServeHTTP(old, httptest.NewRequest(http.MethodGet, "/readiness", nil))
+	var stamps map[string]int64
+	if err := json.Unmarshal(old.Body.Bytes(), &stamps); err != nil || len(stamps) != 1 || stamps[slot.ID] != 0 {
+		t.Fatalf("older API cannot read new controller: %s", old.Body)
+	}
+	client := Client{http: &http.Client{Transport: readinessTransport{handler: h}}}
+	got, err := client.Readiness(t.Context())
+	if err != nil || got.Transitions[slot.ID] != "stopping" || len(got.Sockets) != 1 {
+		t.Fatalf("missing action in new protocol: %+v, %v", got, err)
+	}
+	client.http.Transport = readinessTransport{handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		json.NewEncoder(w).Encode(map[string]int64{slot.ID: 42})
+	})}
+	got, err = client.Readiness(t.Context())
+	if err != nil || got.Sockets[slot.ID] != 42 || len(got.Transitions) != 0 {
+		t.Fatalf("new API cannot read older controller: %+v, %v", got, err)
+	}
+}
+
 func TestConsoleSocket(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, consoleSocket)
@@ -182,7 +214,7 @@ func TestLiveConsole(t *testing.T) {
 	checkReady := func(want bool) {
 		t.Helper()
 		got, err := client.Readiness(context.Background())
-		if stamp, ok := got[s.ID]; err != nil || !ok || (stamp != 0) != want {
+		if stamp, ok := got.Sockets[s.ID]; err != nil || !ok || (stamp != 0) != want {
 			t.Fatalf("readiness %v, %v, want %v", got, err, want)
 		}
 	}
