@@ -122,6 +122,9 @@ func (a app) wait(ctx context.Context, s server, cmd, world string, st gamehost.
 		// The host selects a finished world. Its state can return to crashed
 		// if the last game failed, so only the selection confirms success.
 		if cmd == "generate" && st.State != "generating" && selected(st) == world {
+			if st.Problem != "" {
+				fmt.Fprintf(a.errOut, "%s  Warning: %s\n", s.ID, clean(st.Problem))
+			}
 			fmt.Fprintf(a.out, "%s  Created  %s\nRun pylon start %s to use it.\n", s.ID, clean(world), s.ID)
 			return nil
 		}

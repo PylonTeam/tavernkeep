@@ -23,7 +23,7 @@ pylon help select
 
 `pylon select <server> <world>` selects an existing save on a stopped server, such as `pylon select adventure-1 Adventure_208`. Use the ID when several saves share the name. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`.
 
-`pylon generate <server> <name>` creates an Adventure world on a stopped server, then selects it. Existing worlds are kept. The size comes from the assigned AtlasGen config. Defaults are Classic, random evil and a random seed:
+`pylon generate <server> <name>` creates and selects an Adventure world on a stopped server. The production host archives the previous world in `/pylon/backups/archive/worlds/<server>/`. The size comes from the assigned AtlasGen config. By default the world uses Classic difficulty, random evil and a random seed.
 
 ```bash
 pylon generate adventure-1 Adventure_208
@@ -31,7 +31,7 @@ pylon generate adventure-1 Adventure_209 --difficulty expert --evil crimson --se
 pylon start adventure-1
 ```
 
-Use `Adventure_<next match number>` or enter a custom name. The CLI checks `Adventure_` names across Adventure servers and rejects any name already used on the target server because ErkySSC shares characters by world name. Only the website reserves numbers, so avoid generating the same number in both places at once.
+Use `Adventure_<next match number>` or enter a custom name. The controller checks match numbers against live and archived worlds on all Adventure servers. It checks custom names on the selected server. ErkySSC shares characters by world name. Only the website reserves match numbers.
 
 The CLI waits up to 16 minutes. After an interruption, `pylon status <server>` still shows the progress.
 

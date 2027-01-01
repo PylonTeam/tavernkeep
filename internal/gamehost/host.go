@@ -14,15 +14,17 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"resin/tavernkeep/internal/worldgen"
 )
 
 type Config struct {
-	PackRoot  string         `json:"packRoot,omitempty"`
-	Generator *worldgen.Host `json:"generator,omitempty"`
-	Servers   []Server       `json:"servers"`
+	PackRoot     string         `json:"packRoot,omitempty"`
+	WorldArchive string         `json:"worldArchive,omitempty"`
+	Generator    *worldgen.Host `json:"generator,omitempty"`
+	Servers      []Server       `json:"servers"`
 }
 
 type Server struct {
@@ -68,7 +70,7 @@ type Status struct {
 
 type Host struct {
 	releases       sync.Mutex
-	adventureFloor int
+	adventureFloor atomic.Int64
 	unit           unitCommand
 	config         Config
 	servers        map[string]*instance
@@ -98,6 +100,9 @@ func New(config Config) (*Host, error) {
 	if config.PackRoot != "" && !filepath.IsAbs(config.PackRoot) {
 		return nil, errors.New("packRoot must be absolute")
 	}
+	if config.WorldArchive != "" && !filepath.IsAbs(config.WorldArchive) {
+		return nil, errors.New("worldArchive must be absolute")
+	}
 	if len(config.Servers) == 0 {
 		return nil, errors.New("no game servers configured")
 	}
@@ -124,9 +129,10 @@ func New(config Config) (*Host, error) {
 		}
 		s.host = h
 		if ServerMode(cfg.ID) == "adventure" {
-			list, err := worlds(s.config.WorldDir)
-			if err == nil {
-				h.adventureFloor = max(h.adventureFloor, worldFloor(list))
+			list, _ := worlds(s.config.WorldDir)
+			h.noteAdventureWorlds(list)
+			if archived, err := s.archivedWorlds(); err == nil {
+				h.noteAdventureWorlds(archived)
 			}
 		}
 		h.servers[cfg.ID], folders[s.config.WorldDir], ports[cfg.Port] = s, true, true
@@ -249,7 +255,7 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	var floor int
 	adventure := ServerMode(s.config.ID) == "adventure"
 	if adventure {
-		floor = max(h.adventureFloor, worldFloor(list))
+		floor = h.noteAdventureWorlds(list)
 	}
 	allowUnavailable := r.ReadOnly() || r.Action == ActionStop
 	// A new assignment invalidates open confirmations, including world size.
@@ -387,8 +393,19 @@ func (s *instance) apply(r Request, list []World) error {
 		release()
 		return errors.New("A world with this name already exists. Choose another name.")
 	}
+	if err := s.checkArchive(r.Options.Name); err != nil {
+		release()
+		return err
+	}
 	select {
 	case s.host.generating <- struct{}{}:
+		// Check shared match numbers after taking the global generation
+		// slot so a previous job cannot publish one between check and use.
+		if err := s.checkAdventureNumber(r.Options.Name); err != nil {
+			<-s.host.generating
+			release()
+			return err
+		}
 		s.pending = true
 		s.transition("generating", "")
 		s.generation = &worldgen.Progress{Evil: r.Options.Evil}

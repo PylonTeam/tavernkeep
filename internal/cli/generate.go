@@ -13,7 +13,7 @@ import (
 )
 
 const generateHelp = `pylon generate <server> <name> [options]
-Create and select a new Adventure world while stopped. Existing worlds are kept.
+Create and select a new Adventure world while stopped. The production host archives the previous save.
 Use Adventure_<next match number> or enter a custom name. The CLI does not reserve numbers.
   --difficulty  classic, expert, master or journey (default classic)
   --evil        random, corruption or crimson (default random)

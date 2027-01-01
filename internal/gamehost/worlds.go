@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -19,8 +20,38 @@ import (
 
 const selection = ".pylon-world"
 
-// Include pre-migration saves when the API first reserves a number.
-func worldFloor(list []World) int {
+// Explicit Adventure numbers from the CLI or website bypass the API's
+// reservation. Check every other slot without acquiring a second slot lock.
+func (s *instance) checkAdventureNumber(name string) error {
+	suffix, ok := strings.CutPrefix(name, "Adventure_")
+	if !ok || ServerMode(s.config.ID) != "adventure" {
+		return nil
+	}
+	n, err := strconv.ParseUint(suffix, 10, 64)
+	if err != nil || n == 0 || strconv.FormatUint(n, 10) != suffix {
+		return nil
+	}
+	for _, other := range s.host.servers {
+		if other == s || ServerMode(other.config.ID) != "adventure" {
+			continue
+		}
+		list, err := worlds(other.config.WorldDir)
+		if err != nil && other.archiveDir() != "" {
+			return fmt.Errorf("Cannot check worlds on %s.", other.config.ID)
+		}
+		if HasWorldName(list, name) {
+			return fmt.Errorf("%s already has a world named %s. Choose another name.", other.config.ID, name)
+		}
+		if err := other.checkArchive(name); err != nil {
+			return fmt.Errorf("%s: %w", other.config.ID, err)
+		}
+	}
+	return nil
+}
+
+// A manual generation on one slot also advances the API's next reservation
+// on the other slots. Retiring a save must never lower that floor.
+func (h *Host) noteAdventureWorlds(list []World) int {
 	next := 1
 	for _, w := range list {
 		if suffix, ok := strings.CutPrefix(w.Name, "Adventure_"); ok {
@@ -29,7 +60,15 @@ func worldFloor(list []World) int {
 			}
 		}
 	}
-	return next
+	for {
+		floor := h.adventureFloor.Load()
+		if int(floor) >= next {
+			return int(floor)
+		}
+		if h.adventureFloor.CompareAndSwap(floor, int64(next)) {
+			return next
+		}
+	}
 }
 
 type World struct {
@@ -143,6 +182,15 @@ func (s *instance) generate(options worldgen.Options) error {
 			return err
 		}
 	}
+	// Keep the world lock, but allow progress reads while compressing. The
+	// old saves stay playable if archiving or publishing the new pair fails.
+	archived, err := s.archiveWorlds(options.Name)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errArchive, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	// A link never replaces an existing save. The picker only lists a .wld,
 	// so its sidecar goes first.
 	source, target := filepath.Join(stage, options.Name), filepath.Join(s.config.WorldDir, options.Name)
@@ -160,9 +208,18 @@ func (s *instance) generate(options worldgen.Options) error {
 	if err != nil {
 		return err
 	}
+	if ServerMode(s.config.ID) == "adventure" {
+		s.host.noteAdventureWorlds(list)
+	}
 	for _, w := range list {
 		if w.file == target+".wld" {
-			return s.selectWorld(w)
+			if err := s.selectWorld(w); err != nil {
+				return err
+			}
+			if err := archived.cleanup(); err != nil {
+				return fmt.Errorf("%w: %w", errArchiveCleanup, err)
+			}
+			return nil
 		}
 	}
 	return fmt.Errorf("new world not found")
@@ -177,7 +234,14 @@ func (s *instance) runGeneration(options worldgen.Options, release func()) {
 	release()
 	s.pending = false
 	s.transition("stopped", "")
-	if err != nil {
+	switch {
+	case errors.Is(err, errArchiveCleanup):
+		log.Printf("%s: %v", s.config.ID, err)
+		s.problem = "The new world is selected. Some archived files could not be removed from Worlds."
+	case errors.Is(err, errArchive):
+		log.Printf("%s: %v", s.config.ID, err)
+		s.problem = "Could not archive the previous worlds. The previous selection is unchanged."
+	case err != nil:
 		log.Printf("%s generation failed: %v", s.config.ID, err)
 		s.problem = "World generation failed. The previous selection is unchanged."
 	}

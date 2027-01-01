@@ -58,6 +58,9 @@ func run(ctx context.Context, configPath, socket, game, prepare string) error {
 	if game != "" {
 		return gamehost.RunGame(ctx, cfg, game)
 	}
+	if dir := os.Getenv("PYLON_WORLD_ARCHIVE"); dir != "" {
+		cfg.WorldArchive = dir
+	}
 	host, err := gamehost.New(cfg)
 	if err != nil {
 		return err

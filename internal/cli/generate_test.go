@@ -81,6 +81,7 @@ func TestGenerate(t *testing.T) {
 		fails      string
 	}{
 		{name: "success", start: ready, end: done, writes: 1},
+		{name: "archive warning", start: ready, end: edit(done, func(s *gamehost.Status) { s.Problem = "Previous save still present." }), writes: 1},
 		{name: "after a crash", start: edit(ready, func(s *gamehost.Status) { s.State = "crashed" }),
 			end: edit(done, func(s *gamehost.Status) { s.State, s.Problem = "crashed", "The game service failed." }), writes: 1},
 		{name: "failed", start: ready, end: edit(ready, func(s *gamehost.Status) { s.Problem = "World generation failed." }), writes: 1, fails: "World generation failed."},
@@ -122,6 +123,9 @@ func TestGenerate(t *testing.T) {
 			}
 			if err == nil && (!strings.Contains(out.String(), "Created  Adventure_208") || strings.Count(progress.String(), "Placing trees") != 1) {
 				t.Fatalf("output %q, progress %q", out.String(), progress.String())
+			}
+			if err == nil && tc.end.Problem != "" && !strings.Contains(progress.String(), tc.end.Problem) {
+				t.Fatalf("missing warning: %q", progress.String())
 			}
 		})
 	}

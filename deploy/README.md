@@ -36,6 +36,15 @@ which depends on the relative filename. After a rename, select the world
 again. Before the first selection, `initialWorld` can supply a filename such
 as `Arenas.wld`.
 
+On the production host, generating a new Adventure world archives the old
+save under `/pylon/backups/archive/worlds/<id>/`. The controller reads the
+archive location from `PYLON_WORLD_ARCHIVE`. Changing the selection alone
+leaves the files in place. To restore a world, stop the server, extract the
+ZIP into a temporary directory and copy the `.wld` and `.twld` into
+`Worlds/`. Select the restored world with `pylon select`. If you plan to
+play on it, move the original ZIP to a separate backup folder first.
+The host won't overwrite an existing ZIP if the save has changed.
+
 ## Recovery
 
 - `Worlds/.pylon-desired` remembers starts and stops from **Host** or the
