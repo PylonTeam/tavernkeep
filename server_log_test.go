@@ -196,7 +196,7 @@ func TestServerLogSnapshotDuringUploads(t *testing.T) {
 	go func() {
 		defer close(done)
 		for i := int64(0); i < 4096; i += 2 {
-			if status := log.append([32]byte{}, testLogRun, i, i+2, false, []byte("x\n")); status != 204 {
+			if status := log.append("fixture", testLogRun, i, i+2, false, []byte("x\n")); status != 204 {
 				t.Errorf("append returned %d", status)
 				return
 			}

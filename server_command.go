@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"net"
@@ -22,7 +21,7 @@ type serverCommands struct {
 	mode     string
 	inbox    chan *serverCommand
 	mu       sync.Mutex
-	owner    [32]byte
+	owner    string
 	lastPoll time.Time
 	pending  map[string]chan commandReply
 }
@@ -91,14 +90,14 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		key := sha256.Sum256([]byte(c.MustGet("official").(OfficialIdentity).Fingerprint))
+		owner := c.MustGet("official").(OfficialIdentity).Fingerprint
 		ch.mu.Lock()
 		defer ch.mu.Unlock()
-		if key != ch.owner && time.Since(ch.lastPoll) < 15*time.Second {
+		if owner != ch.owner && time.Since(ch.lastPoll) < 15*time.Second {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		ch.owner, ch.lastPoll = key, time.Now()
+		ch.owner, ch.lastPoll = owner, time.Now()
 		c.Set("commands", ch)
 	})
 	worker.POST("", func(c *gin.Context) {

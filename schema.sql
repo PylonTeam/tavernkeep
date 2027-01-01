@@ -3,6 +3,10 @@ pragma busy_timeout = 5000;
 pragma synchronous = normal;
 pragma mmap_size = 30000000000;
 
+CREATE TABLE IF NOT EXISTS schema_migration (
+    name TEXT PRIMARY KEY NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS web_sessions (
     token_hash BLOB PRIMARY KEY NOT NULL,
     steam_id TEXT NOT NULL,

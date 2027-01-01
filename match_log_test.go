@@ -29,6 +29,10 @@ func TestOfficialPrivateMatchLog(t *testing.T) {
 	arenasTestExec(t, conn, `INSERT INTO official(name, key) VALUES ('Host', 'host-key'), ('Other', 'other-key')`)
 	arenasTestExec(t, conn, `INSERT INTO match(id, start, end, game_mode, official_identity_subject, official_identity_fingerprint)
 		VALUES (377, 1000, 1060, 'pvpa', 'Host', 'host-key'), (378, 2000, 2060, 'pvpa', 'Host', 'host-key')`)
+	// Upgrade the original rows before checking owner and foreign uploads.
+	if err := migrateMatchOwners(conn); err != nil {
+		t.Fatal(err)
+	}
 	arenasTestExec(t, conn, `UPDATE match SET replay_url = 'https://example.invalid/replay/377.reese' WHERE id = 377`)
 	arenasTestExec(t, conn, `INSERT INTO match_player (match_id, id, name, team, reward, kills, deaths, winner)
 		VALUES (377, '76561198000000011', 'Fixture', 1, 0, 0, 0, 0)`)
@@ -154,6 +158,7 @@ func TestOfficialPrivateMatchLog(t *testing.T) {
 	const contentType = "text/plain; charset=utf-8"
 	expectList("?gameMode=pvpa", false)
 	expectStatus(put("377", "", contentType, fixtureOriginalMatchLog, false), http.StatusUnauthorized)
+	expectStatus(put("377", officialFingerprint("host-key"), contentType, fixtureOriginalMatchLog, false), http.StatusUnauthorized)
 	expectStatus(put("377", "other-key", contentType, fixtureOriginalMatchLog, false), http.StatusForbidden)
 	expectStatus(put("0377", "host-key", contentType, fixtureOriginalMatchLog, false), http.StatusBadRequest)
 	expectStatus(put("999", "host-key", contentType, fixtureOriginalMatchLog, false), http.StatusNotFound)

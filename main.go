@@ -17,8 +17,6 @@ import (
 	"github.com/gin-gonic/gin"
 
 	sentrygin "github.com/getsentry/sentry-go/gin"
-
-	_ "github.com/mattn/go-sqlite3"
 )
 
 var ErrNoSteamAuth = errors.New("no steam auth")

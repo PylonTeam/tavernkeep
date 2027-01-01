@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"io"
 	"net/http"
 	"net/url"
@@ -33,7 +32,7 @@ type logSnapshot struct {
 type serverLog struct {
 	mu sync.Mutex
 	logSnapshot
-	owner [32]byte
+	owner string
 	at    time.Time
 }
 
@@ -78,12 +77,11 @@ func putServerLog(byID map[string]*serverLog) gin.HandlerFunc {
 			return
 		}
 		official := c.MustGet("official").(OfficialIdentity)
-		owner := sha256.Sum256([]byte(official.Fingerprint))
-		c.Status(log.append(owner, run, offset, length, tail, data))
+		c.Status(log.append(official.Fingerprint, run, offset, length, tail, data))
 	}
 }
 
-func (s *serverLog) append(owner [32]byte, run string, offset, length int64, tail bool, data []byte) int {
+func (s *serverLog) append(owner, run string, offset, length int64, tail bool, data []byte) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if time.Since(s.at) < logQuiet && s.owner != owner {

@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	_ "embed"
 	"fmt"
+
+	"github.com/mattn/go-sqlite3"
 )
 
 //go:embed schema.sql
@@ -23,7 +26,45 @@ func openDatabase(path string) (*sql.DB, error) {
 		conn.Close()
 		return nil, fmt.Errorf("upgrade replay index: %w", err)
 	}
+	if err := migrateMatchOwners(conn); err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("upgrade match owners: %w", err)
+	}
 	return conn, nil
+}
+
+// A legacy key can itself look like a SHA-256 digest. Commit the marker
+// and the rewrite together, including keys no longer in the official table.
+func migrateMatchOwners(db *sql.DB) error {
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	if err := conn.Raw(func(driver any) error {
+		return driver.(*sqlite3.SQLiteConn).RegisterFunc("official_fingerprint", officialFingerprint, true)
+	}); err != nil {
+		return err
+	}
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.Exec(`INSERT INTO schema_migration(name) VALUES ('match-owner-sha256')
+		ON CONFLICT(name) DO NOTHING`)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE match SET official_identity_fingerprint =
+		official_fingerprint(CAST(official_identity_fingerprint AS BLOB))`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 var (

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,13 @@ import (
 type OfficialIdentity struct {
 	Subject     string
 	Fingerprint string
+}
+
+// Only the official table needs the bearer key. Retain the same owner across
+// requests and restarts without copying the credential into match history.
+func officialFingerprint(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
 }
 
 var steamAuthClient = &http.Client{Timeout: 10 * time.Second}
@@ -133,7 +142,7 @@ func officialAuthHandler(c *gin.Context) {
 		return
 	}
 
-	c.Set("official", OfficialIdentity{Subject: name, Fingerprint: key})
+	c.Set("official", OfficialIdentity{Subject: name, Fingerprint: officialFingerprint(key)})
 
 	if hub := sentrygin.GetHubFromContext(c); hub != nil {
 		hub.ConfigureScope(func(scope *sentry.Scope) {
