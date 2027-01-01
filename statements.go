@@ -183,6 +183,8 @@ CREATE INDEX IF NOT EXISTS idx_achievement_game_mode_id ON achievement(game_mode
 CREATE INDEX IF NOT EXISTS idx_match_game_mode ON match(game_mode);
 CREATE INDEX IF NOT EXISTS idx_match_player_player ON match_player(id, match_id);
 CREATE INDEX IF NOT EXISTS idx_match_player_stat_player ON match_player_stat(id, match_id, key);
+CREATE INDEX IF NOT EXISTS idx_match_player_round_match ON match_player_round(match_id, id, "index");
+CREATE INDEX IF NOT EXISTS idx_match_team_round_match ON match_team_round(match_id, team, "index");
 CREATE INDEX IF NOT EXISTS idx_match_player_item_stat_player ON match_player_item_stat(id, match_id, key, item);
 `
 
@@ -200,15 +202,12 @@ var (
 	execReduceGemsStmt *sql.Stmt
 	execInsertItemStmt *sql.Stmt
 
-	queryMatchStmt                *sql.Stmt
-	queryMatchesStmt              *sql.Stmt
-	queryMatchPlayerStmt          *sql.Stmt
-	queryMatchPlayerStatsStmt     *sql.Stmt
-	queryMatchPlayerItemStatsStmt *sql.Stmt
-	queryMatchTeamStmt            *sql.Stmt
-	queryMatchTeamBossStmt        *sql.Stmt
-	queryMatchPlayerRoundStmt     *sql.Stmt
-	queryMatchTeamRoundStmt       *sql.Stmt
+	queryMatchStmt            *sql.Stmt
+	queryMatchPlayerStmt      *sql.Stmt
+	queryMatchTeamStmt        *sql.Stmt
+	queryMatchTeamBossStmt    *sql.Stmt
+	queryMatchPlayerRoundStmt *sql.Stmt
+	queryMatchTeamRoundStmt   *sql.Stmt
 
 	execInsertMatchStmt               *sql.Stmt
 	execUpdateMatchReplayStmt         *sql.Stmt
@@ -234,11 +233,12 @@ var (
 	execAchievementProgressStmt *sql.Stmt
 	execAchievementClaimStmt    *sql.Stmt
 
-	queryMatchAggregatePlayerStmt           *sql.Stmt
-	queryMatchAggregatePlayerStatStmt       *sql.Stmt
-	queryMatchAggregatePlayerItemStatStmt   *sql.Stmt
-	queryMatchAggregatePlayerTeamPointsStmt *sql.Stmt
-	queryOfficialStmt                       *sql.Stmt
+	queryMatchAggregatePlayerStmt            *sql.Stmt
+	queryMatchAggregatePlayerStatStmt        *sql.Stmt
+	queryMatchAggregatePlayerItemStatStmt    *sql.Stmt
+	queryMatchAggregateOnePlayerItemStatStmt *sql.Stmt
+	queryStatsSummaryStmt                    *sql.Stmt
+	queryOfficialStmt                        *sql.Stmt
 
 	execMoveLegacyGemsStmt *sql.Stmt
 	deleteLegacyGemsStmt   *sql.Stmt
@@ -281,8 +281,8 @@ func prepareStatements() error {
 	// Subquery: Set equipped with matching name to 1, and all non-matching 0 (un-equip everything else)
 	if execEquipStmt, err = db.Prepare(`UPDATE item
 SET equipped = CASE
-   WHEN name = ? THEN 1
-   ELSE 0
+		WHEN name = ? THEN 1
+		ELSE 0
 END
 WHERE prototype = ?
  AND owner = ?`); err != nil {
@@ -297,47 +297,47 @@ WHERE prototype = ?
 		return err
 	}
 
-	if queryMatchStmt, err = db.Prepare("SELECT id, start, end, game_mode, recorded, replay_url, official_identity_subject, boss FROM match WHERE (id = ?1 OR ?1 IS NULL) AND (game_mode = ?2 OR ?2 IS NULL)"); err != nil {
-		return err
-	}
-
-	if queryMatchesStmt, err = db.Prepare("SELECT match_id FROM match_player WHERE id = ?"); err != nil {
+	// Each relation is read once for the same filtered set of matches.
+	// Filtering by player still returns their teammates and opponents.
+	const selected = ` IN (SELECT m.id FROM match m
+		WHERE (?1 IS NULL OR m.game_mode = ?1)
+		AND (?2 IS NULL OR m.id IN (SELECT match_id FROM match_player WHERE id = ?2)))`
+	if queryMatchStmt, err = db.Prepare(`SELECT m.id, m.start, m.end, m.game_mode, m.recorded,
+		m.replay_url, m.official_identity_subject, m.boss
+		FROM match m
+		WHERE m.id` + selected + ` ORDER BY m.id`); err != nil {
 		return err
 	}
 
 	// Sparse stats cannot store zero. Only infer it when the reporter explicitly
 	// tracked assists, leaving missing data in older reports nullable.
-	if queryMatchPlayerStmt, err = db.Prepare(`SELECT p.id, p.name, p.team, p.reward,
+	if queryMatchPlayerStmt, err = db.Prepare(`SELECT p.match_id, p.id, p.name, p.team, p.reward,
 			p.kills, p.deaths, p.winner, p.boss_damage,
 			COALESCE(a.value, CASE WHEN tracked.value = 'true' THEN 0 END)
 		FROM match_player p
 		LEFT JOIN match_player_stat a ON a.match_id = p.match_id AND a.id = p.id AND a.key = 'assists'
 		LEFT JOIN match_metric tracked ON tracked.match_id = p.match_id AND tracked.key = 'assists_tracked'
-		WHERE p.match_id = ?`); err != nil {
+		WHERE p.match_id` + selected); err != nil {
 		return err
 	}
 
-	if queryMatchPlayerStatsStmt, err = db.Prepare("SELECT key, value FROM match_player_stat WHERE match_id = ? AND id = ?"); err != nil {
+	if queryMatchTeamStmt, err = db.Prepare(`SELECT match_id, team, points, boss_damage
+		FROM match_team WHERE match_id` + selected + ` ORDER BY match_id DESC, team DESC`); err != nil {
 		return err
 	}
 
-	if queryMatchPlayerItemStatsStmt, err = db.Prepare("SELECT key, item, value FROM match_player_item_stat WHERE match_id = ? AND id = ?"); err != nil {
+	if queryMatchTeamBossStmt, err = db.Prepare(`SELECT match_id, team, id FROM match_team_boss
+		WHERE match_id` + selected + ` ORDER BY match_id DESC, team DESC, id DESC`); err != nil {
 		return err
 	}
 
-	if queryMatchTeamStmt, err = db.Prepare("SELECT team, points, boss_damage FROM match_team WHERE match_id = ? ORDER BY team DESC"); err != nil {
+	if queryMatchPlayerRoundStmt, err = db.Prepare(`SELECT match_id, id, "index", gem_captures
+		FROM match_player_round WHERE match_id` + selected + ` ORDER BY match_id DESC, id DESC, "index" DESC`); err != nil {
 		return err
 	}
 
-	if queryMatchTeamBossStmt, err = db.Prepare("SELECT team, id, first_blood FROM match_team_boss WHERE match_id = ? ORDER BY team DESC"); err != nil {
-		return err
-	}
-
-	if queryMatchPlayerRoundStmt, err = db.Prepare("SELECT \"index\", gem_captures FROM match_player_round WHERE match_id = ? AND id = ? ORDER BY \"index\" DESC"); err != nil {
-		return err
-	}
-
-	if queryMatchTeamRoundStmt, err = db.Prepare("SELECT team, \"index\", gem_captures FROM match_team_round WHERE match_id = ? ORDER BY team DESC, \"index\" DESC"); err != nil {
+	if queryMatchTeamRoundStmt, err = db.Prepare(`SELECT match_id, team, "index", gem_captures
+		FROM match_team_round WHERE match_id` + selected + ` ORDER BY match_id DESC, team DESC, "index" DESC`); err != nil {
 		return err
 	}
 
@@ -417,19 +417,38 @@ WHERE prototype = ?
 		return err
 	}
 
-	if queryMatchAggregatePlayerStmt, err = db.Prepare("SELECT match_player.id, name, SUM(kills), SUM(deaths), SUM(winner), COUNT() FROM match_player JOIN match ON match_player.match_id = match.id WHERE (match.game_mode = ?1 OR ?1 IS NULL) GROUP BY match_player.id ORDER BY SUM(winner) DESC, SUM(kills) DESC, MAX(match.start)"); err != nil {
+	// Count the same matches and distinct Steam IDs as the two public lists.
+	if queryStatsSummaryStmt, err = db.Prepare(`SELECT m.game_mode, COUNT(DISTINCT m.id), COUNT(DISTINCT p.id)
+		FROM match AS m LEFT JOIN match_player AS p ON p.match_id = m.id
+		GROUP BY m.game_mode`); err != nil {
 		return err
 	}
 
-	if queryMatchAggregatePlayerStatStmt, err = db.Prepare(" SELECT key, SUM(value) FROM match_player_stat AS mps JOIN match AS m ON mps.match_id = m.id WHERE (m.game_mode = ?1 OR ?1 IS NULL) AND mps.id = ? GROUP BY mps.id, key"); err != nil {
+	// Restrict by match ID first so SQLite can use the match_id-leading
+	// primary keys instead of scanning all player stats for a small mode.
+	const inMode = ` IN (SELECT id FROM match WHERE game_mode = ?1 OR ?1 IS NULL)`
+	if queryMatchAggregatePlayerStmt, err = db.Prepare(`SELECT p.id, p.name, SUM(p.kills), SUM(p.deaths), SUM(p.winner), COUNT(*),
+			COALESCE(SUM(t.points), 0)
+		FROM match_player p JOIN match m ON p.match_id = m.id
+		LEFT JOIN match_team t ON m.game_mode = 'pvpa' AND p.match_id = t.match_id AND p.team = t.team
+		WHERE m.id` + inMode + `
+		GROUP BY p.id ORDER BY SUM(p.winner) DESC, SUM(p.kills) DESC, MAX(m.start)`); err != nil {
 		return err
 	}
 
-	if queryMatchAggregatePlayerItemStatStmt, err = db.Prepare("SELECT key, item, SUM(value) FROM match_player_item_stat AS mpis JOIN match AS m ON mpis.match_id = m.id WHERE (m.game_mode = ?1 OR ?1 IS NULL) AND mpis.id = ? GROUP BY mpis.id, key, item"); err != nil {
+	if queryMatchAggregatePlayerStatStmt, err = db.Prepare(`SELECT s.id, s.key, SUM(s.value)
+		FROM match_player_stat s WHERE s.match_id` + inMode + `
+		GROUP BY s.id, s.key`); err != nil {
 		return err
 	}
 
-	if queryMatchAggregatePlayerTeamPointsStmt, err = db.Prepare("SELECT COALESCE(SUM(mt.points), 0) FROM match_player mp LEFT JOIN match_team mt ON mp.match_id = mt.match_id AND mp.team = mt.team WHERE mp.id = ?"); err != nil {
+	const items = `SELECT s.id, s.key, s.item, SUM(s.value)
+		FROM match_player_item_stat s WHERE s.match_id` + inMode
+	const byItem = ` GROUP BY s.id, s.key, s.item`
+	if queryMatchAggregatePlayerItemStatStmt, err = db.Prepare(items + byItem); err != nil {
+		return err
+	}
+	if queryMatchAggregateOnePlayerItemStatStmt, err = db.Prepare(items + " AND s.id = ?2" + byItem); err != nil {
 		return err
 	}
 
@@ -454,10 +473,12 @@ WHERE prototype = ?
 }
 
 func closeStatements() {
-	queryMatchAggregatePlayerTeamPointsStmt.Close()
+	invalidateStatsSummary()
+	queryMatchAggregateOnePlayerItemStatStmt.Close()
 	queryMatchAggregatePlayerItemStatStmt.Close()
 	queryMatchAggregatePlayerStatStmt.Close()
 	queryMatchAggregatePlayerStmt.Close()
+	queryStatsSummaryStmt.Close()
 	execAchievementClaimStmt.Close()
 	execAchievementProgressStmt.Close()
 	queryAchievementStmt.Close()
@@ -482,10 +503,7 @@ func closeStatements() {
 	queryMatchPlayerRoundStmt.Close()
 	queryMatchTeamBossStmt.Close()
 	queryMatchTeamStmt.Close()
-	queryMatchPlayerItemStatsStmt.Close()
-	queryMatchPlayerStatsStmt.Close()
 	queryMatchPlayerStmt.Close()
-	queryMatchesStmt.Close()
 	queryMatchStmt.Close()
 
 	execInsertItemStmt.Close()
@@ -509,4 +527,22 @@ func closeStatements() {
 		deleteLegacyGemsStmt.Close()
 		deleteLegacyGemsStmt = nil
 	}
+}
+
+// scanRows finishes each read before starting another on the transaction's
+// single connection. The transaction carries the HTTP cancellation context.
+func scanRows(tx *sql.Tx, stmt *sql.Stmt, scan func(*sql.Rows) error, args ...any) error {
+	query := tx.Stmt(stmt)
+	defer query.Close()
+	rows, err := query.Query(args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
 }

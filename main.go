@@ -262,6 +262,7 @@ func main() {
 	r.POST("/achievements/claim/:v", requireVersionHandler, requireContentTypeJson, steamAuthTicketHandler, claimAchievementHandler)
 
 	r.GET("/leaderboard/:v", corsPublic, requireVersionHandler, calcLeaderboardHandler)
+	r.GET("/stats/:v/summary", corsPublic, requireVersionHandler, statsSummaryHandler)
 
 	if err := r.Run(":8080"); err != nil {
 		log.Fatalln(fmt.Errorf("unable to bind Gin engine to port 8080: %w", err))

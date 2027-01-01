@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 
@@ -24,154 +25,105 @@ type LeaderboardEntry struct {
 	Stats PlayerStats `json:"stats" binding:"required"`
 }
 
+type leaderboardQuery struct {
+	GameMode *string `form:"gameMode"`
+	Compact  bool    `form:"compact"`
+	ItemsFor *uint64 `form:"itemsFor"`
+}
+
 func calcLeaderboardHandler(c *gin.Context) {
-	if version := c.GetUint32("version"); version != 1 {
+	if c.GetUint32("version") != 1 {
 		abortStatusError(c, http.StatusBadRequest, ErrVersion)
 		return
 	}
-
-	type requestQuery struct {
-		GameMode *string `form:"gameMode"`
-	}
-	var query requestQuery
-	if err := c.ShouldBindQuery(&query); err != nil {
+	var q leaderboardQuery
+	if err := c.ShouldBindQuery(&q); err != nil {
 		abortStatusError(c, http.StatusBadRequest, fmt.Errorf("%w: %w", ErrMalformedQuery, err))
 		return
 	}
-
-	// FIXME: nil context? BAD!!!
-	tx, err := db.BeginTx(context.TODO(), nil)
-	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
+	if q.ItemsFor != nil && (q.Compact || *q.ItemsFor == 0) {
+		abortStatusError(c, http.StatusBadRequest, fmt.Errorf("%w: itemsFor requires one positive player ID without compact", ErrMalformedQuery))
 		return
+	}
+	all, err := loadLeaderboard(c.Request.Context(), q)
+	if err != nil {
+		c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
+		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		return
+	}
+	c.JSON(http.StatusOK, all)
+}
+
+func loadLeaderboard(ctx context.Context, q leaderboardQuery) ([]LeaderboardEntry, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
 	}
 	defer tx.Rollback()
 
-	txQueryMatchAggregatePlayerStmt := tx.Stmt(queryMatchAggregatePlayerStmt)
-	defer txQueryMatchAggregatePlayerStmt.Close()
-	txQueryMatchAggregatePlayerStatStmt := tx.Stmt(queryMatchAggregatePlayerStatStmt)
-	defer txQueryMatchAggregatePlayerStatStmt.Close()
-	txQueryMatchAggregatePlayerItemStatStmt := tx.Stmt(queryMatchAggregatePlayerItemStatStmt)
-	defer txQueryMatchAggregatePlayerItemStatStmt.Close()
-
-	aggregatePlayerRows, err := txQueryMatchAggregatePlayerStmt.Query(query.GameMode)
-	if err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
-		return
-	}
-	defer aggregatePlayerRows.Close()
-
+	// Keep the database ranking order. Subsequent grouped reads only add
+	// details, so item filtering can never reorder players.
 	all := []LeaderboardEntry{}
-	for aggregatePlayerRows.Next() {
-		var entry LeaderboardEntry
-
-		if err := aggregatePlayerRows.Scan(&entry.ID, &entry.Name, &entry.Stats.Kills, &entry.Stats.Deaths, &entry.Stats.Wins, &entry.Stats.Games); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
+	byID := make(map[uint64]int)
+	err = scanRows(tx, queryMatchAggregatePlayerStmt, func(row *sql.Rows) error {
+		var player LeaderboardEntry
+		stats := &player.Stats
+		if err := row.Scan(&player.ID, &player.Name, &stats.Kills, &stats.Deaths, &stats.Wins, &stats.Games, &stats.TeamPointsTotal); err != nil {
+			return err
 		}
-
-		entry.Stats.Stats = map[string]uint32{}
-
-		aggregatePlayerStatRows, err := txQueryMatchAggregatePlayerStatStmt.Query(query.GameMode, entry.ID)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-		defer aggregatePlayerStatRows.Close()
-
-		for aggregatePlayerStatRows.Next() {
-			var key string
-			var value uint32
-
-			if err := aggregatePlayerStatRows.Scan(&key, &value); err != nil {
-				err = fmt.Errorf("%w: %w", ErrDatabase, err)
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			entry.Stats.Stats[key] = value
-		}
-
-		if err := aggregatePlayerStatRows.Err(); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-
-		entry.Stats.ItemStats = map[string]map[int32]uint32{}
-		aggregatePlayerItemStatRows, err := txQueryMatchAggregatePlayerItemStatStmt.Query(query.GameMode, entry.ID)
-		if err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-		defer aggregatePlayerItemStatRows.Close()
-
-		for aggregatePlayerItemStatRows.Next() {
-			var key string
-			var item int32
-			var value uint32
-
-			if err := aggregatePlayerItemStatRows.Scan(&key, &item, &value); err != nil {
-				err = fmt.Errorf("%w: %w", ErrDatabase, err)
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-
-			if _, exists := entry.Stats.ItemStats[key]; !exists {
-				entry.Stats.ItemStats[key] = map[int32]uint32{}
-			}
-
-			entry.Stats.ItemStats[key][item] = value
-		}
-
-		if err := aggregatePlayerItemStatRows.Err(); err != nil {
-			err = fmt.Errorf("%w: %w", ErrDatabase, err)
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, err)
-			return
-		}
-
-		if query.GameMode == nil || *query.GameMode == "pvpa" {
-			txQueryMatchAggregatePlayerTeamPointsStmt := tx.Stmt(queryMatchAggregatePlayerTeamPointsStmt)
-			defer txQueryMatchAggregatePlayerTeamPointsStmt.Close()
-
-			if err := txQueryMatchAggregatePlayerTeamPointsStmt.QueryRow(entry.ID).Scan(&entry.Stats.TeamPointsTotal); err != nil {
-				err = fmt.Errorf("%w: %w", ErrDatabase, err)
-				c.Error(err)
-				abortStatusError(c, http.StatusInternalServerError, err)
-				return
-			}
-		}
-
-		all = append(all, entry)
+		stats.Stats = map[string]uint32{}
+		stats.ItemStats = map[string]map[int32]uint32{}
+		byID[player.ID] = len(all)
+		all = append(all, player)
+		return nil
+	}, q.GameMode)
+	if err != nil || len(all) == 0 {
+		return all, err
 	}
 
-	if err := aggregatePlayerRows.Err(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
-		return
+	err = scanRows(tx, queryMatchAggregatePlayerStatStmt, func(row *sql.Rows) error {
+		var id uint64
+		var key string
+		var value uint32
+		if err := row.Scan(&id, &key, &value); err != nil {
+			return err
+		}
+		if i, ok := byID[id]; ok {
+			all[i].Stats.Stats[key] = value
+		}
+		return nil
+	}, q.GameMode)
+	if err != nil || q.Compact {
+		return all, err
 	}
 
-	if err := tx.Commit(); err != nil {
-		err = fmt.Errorf("%w: %w", ErrDatabase, err)
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, err)
-		return
+	itemStmt := queryMatchAggregatePlayerItemStatStmt
+	args := []any{q.GameMode}
+	if q.ItemsFor != nil {
+		if _, ok := byID[*q.ItemsFor]; !ok {
+			return all, nil
+		}
+		// SQLite stores player IDs as decimal text, including uint64s too
+		// large for a signed SQLite integer.
+		itemStmt = queryMatchAggregateOnePlayerItemStatStmt
+		args = append(args, fmt.Sprint(*q.ItemsFor))
 	}
-
-	c.JSON(http.StatusOK, all)
+	err = scanRows(tx, itemStmt, func(row *sql.Rows) error {
+		var id uint64
+		var key string
+		var item int32
+		var value uint32
+		if err := row.Scan(&id, &key, &item, &value); err != nil {
+			return err
+		}
+		if i, ok := byID[id]; ok {
+			items := all[i].Stats.ItemStats
+			if items[key] == nil {
+				items[key] = map[int32]uint32{}
+			}
+			items[key][item] = value
+		}
+		return nil
+	}, args...)
+	return all, err
 }
