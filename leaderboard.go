@@ -20,9 +20,10 @@ type PlayerStats struct {
 }
 
 type LeaderboardEntry struct {
-	ID    uint64      `json:"id,string" binding:"required"`
-	Name  *string     `json:"name"`
-	Stats PlayerStats `json:"stats" binding:"required"`
+	ID        uint64      `json:"id,string" binding:"required"`
+	Name      *string     `json:"name"`
+	AvatarURL string      `json:"avatarUrl,omitempty"`
+	Stats     PlayerStats `json:"stats" binding:"required"`
 }
 
 type leaderboardQuery struct {
@@ -71,6 +72,7 @@ func loadLeaderboard(ctx context.Context, q leaderboardQuery) ([]LeaderboardEntr
 		if err := row.Scan(&player.ID, &player.Name, &stats.Kills, &stats.Deaths, &stats.Wins, &stats.Games, &stats.TeamPointsTotal); err != nil {
 			return err
 		}
+		player.AvatarURL = steamAvatars.lookup(player.ID)
 		stats.Stats = map[string]uint32{}
 		stats.ItemStats = map[string]map[int32]uint32{}
 		byID[player.ID] = len(all)

@@ -18,8 +18,9 @@ import (
 
 // FIXME: why when unmarshalling Match does this one not respect required bindings?
 type Player struct {
-	Name string `json:"name" binding:"required"`
-	Team uint32 `json:"team" binding:"required"`
+	Name      string `json:"name" binding:"required"`
+	AvatarURL string `json:"avatarUrl,omitempty"`
+	Team      uint32 `json:"team" binding:"required"`
 
 	Reward uint32 `json:"reward,omitempty" binding:"required"`
 
@@ -100,7 +101,12 @@ func (m *Match) UnmarshalJSON(b []byte) error {
 		}
 	}
 
-	for _, p := range m.Players {
+	for id, p := range m.Players {
+		// Avatar URLs are response-only and always come from Steam.
+		if p.AvatarURL != "" {
+			p.AvatarURL = ""
+			m.Players[id] = p
+		}
 		if !isArenas && !isPvpa && p.BossDamage != nil {
 			return fmt.Errorf("%w: cannot provide player boss damage for this game mode", ErrMalformedMatch)
 		}
@@ -235,6 +241,7 @@ func loadMatches(ctx context.Context, mode *string, playerID *uint64) ([]Complet
 		if assists != nil {
 			p.Stats = map[string]uint32{"assists": *assists}
 		}
+		p.AvatarURL = steamAvatars.lookup(id)
 		matches[byID[matchID]].Players[id] = p
 		return nil
 	})
@@ -558,6 +565,11 @@ func recordMatchHandler(c *gin.Context) {
 	}
 
 	invalidateStatsSummary()
+	if steamAvatars != nil {
+		for id := range mRes.Players {
+			steamAvatars.lookup(id)
+		}
+	}
 	if replayHeader != nil {
 		// The match is already saved. A storage problem only costs it the replay.
 		if replayURL, err := saveReplay(mRes, replayHeader); err != nil {

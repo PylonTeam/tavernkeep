@@ -43,6 +43,7 @@ var ErrNoProfile = errors.New("no profile")
 
 var (
 	steamApiKey    string
+	steamAvatars   *avatarCache
 	db             *sql.DB
 	s3Client       *s3.Client
 	s3ReplayBucket string
@@ -179,8 +180,10 @@ func requireVersionHandler(c *gin.Context) {
 	c.Next()
 }
 
+const webOrigin = "https://emyhrberg.github.io"
+
 func corsPublic(c *gin.Context) {
-	c.Header("Access-Control-Allow-Origin", "https://emyhrberg.github.io")
+	c.Header("Access-Control-Allow-Origin", webOrigin)
 
 	c.Next()
 }
@@ -213,6 +216,18 @@ func main() {
 	}
 	defer closeStatements()
 
+	// Reuse the server's Steam key by default. An explicit empty override
+	// disables public avatars independently of game authentication.
+	avatarKey, configured := os.LookupEnv("TAVERNKEEP_STEAM_AVATAR_KEY")
+	if !configured {
+		avatarKey = steamApiKey
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if steamAvatars = newAvatarCache(avatarKey); steamAvatars != nil {
+		go steamAvatars.run(ctx, db)
+	}
+
 	if execMoveLegacyGemsStmt != nil && deleteLegacyGemsStmt != nil {
 		log.Println("legacy gem table exists -- those count will be actualized to profiles upon character upsert")
 	}
@@ -221,6 +236,8 @@ func main() {
 
 	r.HandleMethodNotAllowed = true
 	r.SetTrustedProxies([]string{"127.0.0.1"})
+
+	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
 
 	// FIXME: how to include body content?
 	if dsn, hasDsn := os.LookupEnv("TAVERNKEEP_SENTRY_DSN"); hasDsn {
