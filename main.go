@@ -266,6 +266,7 @@ func main() {
 	go servers.monitor(ctx)
 	servers.population.register(r, web)
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
+	r.GET("/steam-profile/v1", corsPublic, steamProfileHandler)
 	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
 	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 

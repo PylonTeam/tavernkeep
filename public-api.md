@@ -411,7 +411,11 @@ same event with the same 32-character lowercase hexadecimal ID. There is
 no backfill from rosters, population changes or log files. A process kill
 can leave a join without a matching leave.
 
-### Character portraits
+### Steam profiles and character portraits
+
+`GET /steam-profile/v1?id=76561198000000001` returns the public Steam
+Community profile XML as plain text. Steam privacy settings determine which
+fields are available. The request uses no session cookies or API key.
 
 `GET /portraits/v1?ids=76561198000000001,76561198000000002` accepts up to
 100 comma-separated individual SteamID64s. The response maps decimal ID
