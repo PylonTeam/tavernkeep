@@ -79,8 +79,25 @@ before deciding whether to repeat the operation.
 | `game.control` | Current event, stage, revision and control, plus an integer value or previous setting where needed. PylonMatch validates against the active game. |
 | `inventory.read` | Optional SteamID64 string. Returns verified online players and the selected player's 58 carried slots. Updated servers include a connection fingerprint, separate `admin.world` and `admin.auto` flags, team, life, session duration in seconds, `heldItem` and `heldItemType` (0 for an empty hand) for each player. |
 | `player.admin.grant`, `player.admin.revoke` | Exactly `steamId` (SteamID64 string) and `connection` (the 32 uppercase hex characters from that player's row). Set or remove a grant in the current world only. ErkySSC checks the connection and character again and protects auto admins. Audit targets include both server and player. |
-| `inventory.edit` | SteamID64, connection identifier, slot, expected item and replacement type, stack and prefix. ErkySSC verifies the current item before syncing and saving. |
+| `player.team`, `player.freeze` | The current row's `steamId` and `connection`, plus `team` (0 through 5) or `frozen` (boolean). A disconnect clears freeze. |
+| `player.kick`, `player.ban` | Row identity and a plain single-line `reason` of 1–120 characters. Kick disconnects once. Ban also denies re-entry to this world. Auto admins are protected from both and from freeze. |
+| `player.bans`, `player.unban` | Send `{}` to list world bans. Remove a ban with the returned `world`, `steamId` and entry `revision`. An older list cannot revoke a replacement ban. |
+| `player.abilities.read`, `player.abilities.edit` | Row identity returns a revision and editable fields with allowed ranges. Send the same identity, `revision`, one `key` and an explicit boolean or numeric `value` to change it. |
+| `inventory.edit` | Row identity, active `loadout`, slot target, `expected` item, replacement `type`, `stack` and `prefix`. Use all zeroes to clear. With `moveTo`, these zeroes instead request a move or swap. |
 | `message.send` | One line of plain text in `text`, up to 220 characters. Square brackets are reserved for game markup. The website sends one request per selected online server. |
+
+Use the `playerActions` returned by `inventory.read` and the selected
+character's `canEdit` flag. Older packs may only provide a viewer. The
+connection fingerprint covers both the verified connection and character.
+Writes are audited by server and Steam ID. A changed identity, edited item
+or stale revision requires a fresh read before another attempt.
+
+Carried targets use `slot` 0–57. Equipment uses `slot: 0`, the opaque
+`gear` row ID and `role` (`equipped`, `vanity` or `dye`). Each target,
+including `moveTo`, requires `expected` with `type`, `stack`, `prefix` and
+`revision`, or null for an empty slot. The game checks the active loadout,
+slot unlocks, item compatibility and both revisions before a swap. A save
+warning means the live change applied but persistence is unconfirmed.
 
 Pylon on an official dedicated server polls `POST /official/command?port=…`
 over HTTPS. The worker must present the official key and connect from the

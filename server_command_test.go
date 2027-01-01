@@ -157,11 +157,50 @@ func TestServerCommandBridge(t *testing.T) {
 		t.Fatal("missing world admin audit", changes, err)
 	}
 
-	const slot = `{"slot":4}`
+	const prefix = `{"steamId":"76561198000000001","connection":"0123456789ABCDEF0123456789ABCDEF",`
+	const rev = `"revision":"FEDCBA9876543210FEDCBA9876543210"`
+	for _, tc := range []struct{ action, body string }{
+		{"player.bans", "{}"},
+		{"player.team", prefix + `"team":0}`},
+		{"player.freeze", prefix + `"frozen":false}`},
+		{"player.kick", prefix + `"reason":"testing"}`},
+		{"player.ban", prefix + `"reason":"testing"}`},
+		{"player.unban", `{"steamId":"76561198000000001","world":"0123456789ABCDEF0123456789ABCDEF",` + rev + "}"},
+		{"player.abilities.read", adminPlayer},
+		{"player.abilities.edit", prefix + rev + `,"key":"god","value":false}`},
+		{"player.abilities.edit", prefix + rev + `,"key":"speedBoost","value":0.15}`},
+	} {
+		check(send("adventure-1", tc.action, tc.body, webOrigin, player), 403)
+		check(send("adventure-1", tc.action, tc.body, "https://example.net", f.admin), 403)
+		change := request(tc.action, tc.body)
+		key := poll(tc.action, tc.body, publicGameHost)
+		check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+key+`","data":{}}`), 204)
+		check(<-change, 200)
+	}
+	for _, tc := range []struct{ action, body string }{
+		{"player.team", prefix + `"team":6}`},
+		{"player.team", prefix + `"team":1,"team":2}`},
+		{"player.freeze", prefix + `"frozen":1}`},
+		{"player.freeze", prefix + `"frozen":null}`},
+		{"player.kick", prefix + `"reason":"\nhello"}`},
+		{"player.ban", prefix + `"reason":" "}`},
+		{"player.ban", prefix + `"reason":"[i:50]"}`},
+		{"player.bans", adminPlayer},
+		{"player.unban", prefix + rev + "}"},
+		{"player.abilities.read", prefix + rev + "}"},
+		{"player.abilities.edit", prefix + rev + `,"key":"speedBoost","value":0.03}`},
+		{"player.abilities.edit", prefix + rev + `,"key":"mineAura","value":1}`},
+		{"player.abilities.edit", prefix + rev + `,"key":"maxMana","value":null}`},
+		{"player.abilities.edit", prefix + rev + `,"key":"admin","value":true}`},
+		{"inventory.edit", `{"slot":4}`},
+	} {
+		check(send("adventure-1", tc.action, tc.body, webOrigin, f.admin), 400)
+	}
+	const slot = prefix + `"slot":4,"expected":null,"type":1,"stack":1,"prefix":0,"loadout":0}`
 	browser := request("inventory.edit", slot)
 	id = poll("inventory.edit", slot, publicGameHost)
 	// A simultaneous browser refresh must not cause the pending edit to be lost.
-	refresh := request("game.read", slot)
+	refresh := request("game.read", "{}")
 	reply := `{"id":"` + id + `","data":{"slots":[]}}`
 	check(worker("/result", "7777", "other-test-key", publicGameHost, reply), 403)
 	check(worker("/result", "7778", testLogKey, publicGameHost, reply), 409)
@@ -173,7 +212,7 @@ func TestServerCommandBridge(t *testing.T) {
 	if got.Body.String() != `{"slots":[]}` {
 		t.Fatal(got.Body.String())
 	}
-	id = poll("game.read", slot, publicGameHostV6)
+	id = poll("game.read", "{}", publicGameHostV6)
 	check(worker("/result", "7777", testLogKey, publicGameHostV6, `{"id":"`+id+`","error":"Game unavailable."}`), 204)
 	got = <-refresh
 	check(got, 409)
@@ -198,8 +237,13 @@ func TestServerCommandBridge(t *testing.T) {
 	var events string
 	err := f.db.QueryRow(`SELECT group_concat(action || '=' || result, ',' ORDER BY id)
 		FROM admin_events WHERE actor=? AND target='adventure-1'`, webAdminID).Scan(&events)
-	if err != nil || events != "game.control=accepted,inventory.edit=accepted,inventory.edit=unconfirmed,message.send=failed" {
+	if err != nil || events != "game.control=accepted,message.send=failed" {
 		t.Fatal("unexpected command history", events, err)
+	}
+	err = f.db.QueryRow(`SELECT group_concat(action || '=' || result, ',' ORDER BY id)
+		FROM admin_events WHERE actor=? AND target='adventure-1/76561198000000001'`, webAdminID).Scan(&events)
+	if err != nil || events != changes+",player.team=accepted,player.freeze=accepted,player.kick=accepted,player.ban=accepted,player.unban=accepted,player.abilities.edit=accepted,player.abilities.edit=accepted,inventory.edit=accepted,inventory.edit=unconfirmed" {
+		t.Fatal("unexpected audited actions or reads", events, err)
 	}
 	// Let the worker complete its poll. A short request deadline can
 	// cancel the official key lookup before the worker reaches the inbox.

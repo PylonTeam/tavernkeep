@@ -5,11 +5,15 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"resin/tavernkeep/internal/gamehost"
 
@@ -43,6 +47,87 @@ type commandReply struct {
 // ErkySSC fingerprints the current connection and character with 16 bytes.
 var playerConnection = regexp.MustCompile(`^[0-9A-F]{32}$`)
 
+// Player actions are intentionally narrower than the in-game editor. Only
+// forward one explicitly typed change, never a serialized player or command.
+func validAbility(key string, raw json.RawMessage) bool {
+	switch key {
+	case "god", "dogmode", "light", "buildAnywhere", "buildFaster", "noclip",
+		"teleportWithRightClick", "rightClickMapTeleport", "rightClickRespawn",
+		"killAura", "mineAura", "infiniteWingTime":
+		return string(raw) == "true" || string(raw) == "false"
+	}
+	var n float64
+	if string(raw) == "null" || json.Unmarshal(raw, &n) != nil {
+		return false
+	}
+	inRange := func(min, max, step float64) bool {
+		return n >= min && n <= max && math.Abs(n/step-math.Round(n/step)) < 1e-8
+	}
+	switch key {
+	case "mineRange":
+		return inRange(1, 50, 1)
+	case "maxLife":
+		return inRange(20, 500, 20)
+	case "maxMana":
+		return inRange(0, 400, 20)
+	case "lifeBoost", "manaBoost":
+		return inRange(0, 1000, 20)
+	case "defenseBoost":
+		return inRange(0, 500, 1)
+	case "minionBoost":
+		return inRange(0, 50, 1)
+	case "enduranceBoost":
+		return inRange(0, 1, .01)
+	case "speedBoost":
+		return inRange(0, 5, .05)
+	}
+	return false
+}
+
+func playerAction(action, payload string) (steamID string, write, ok bool) {
+	var connection, revision, world, reason, key string
+	var team int
+	var frozen bool
+	var value json.RawMessage
+	fields := map[string]any{"steamId": &steamID, "connection": &connection}
+	switch action {
+	case "player.bans":
+		return "", false, decodeChange(payload, nil)
+	case "player.unban":
+		// The player may be offline. Bind removal to the world and to the
+		// exact entry shown in the list, never a newly issued ban.
+		ok = decodeChange(payload, map[string]any{"steamId": &steamID, "world": &world, "revision": &revision}) &&
+			validPlayerID(steamID) && playerConnection.MatchString(world) && playerConnection.MatchString(revision)
+		return steamID, true, ok
+	case "player.team":
+		fields["team"] = &team
+	case "player.freeze":
+		fields["frozen"] = &frozen
+	case "player.ban", "player.kick":
+		fields["reason"] = &reason
+	case "player.abilities.edit":
+		fields["revision"], fields["key"], fields["value"] = &revision, &key, &value
+	case "player.admin.grant", "player.admin.revoke", "player.abilities.read":
+	default:
+		return "", false, false
+	}
+	if !decodeChange(payload, fields) || !validPlayerID(steamID) || !playerConnection.MatchString(connection) {
+		return "", false, false
+	}
+	switch action {
+	case "player.ban", "player.kick":
+		ok = strings.TrimSpace(reason) != "" && utf8.RuneCountInString(reason) <= 120 &&
+			!strings.ContainsAny(reason, "[]") && strings.IndexFunc(reason, unicode.IsControl) < 0
+	case "player.team":
+		ok = team >= 0 && team <= 5
+	case "player.abilities.edit":
+		ok = playerConnection.MatchString(revision) && validAbility(key, value)
+	default:
+		ok = true
+	}
+	return steamID, action != "player.abilities.read", ok
+}
+
 func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth) {
 	byID := make(map[string]*serverCommands)
 	for _, s := range communityServers {
@@ -70,18 +155,16 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 		target := id
 		switch action {
 		case "game.read", "inventory.read":
-		case "player.admin.grant", "player.admin.revoke":
-			var steamID, connection string
-			if !decodeChange(string(payload), map[string]any{"steamId": &steamID, "connection": &connection}) ||
-				!validPlayerID(steamID) || !playerConnection.MatchString(connection) {
+		case "inventory.edit":
+			// Slot layouts and item rules are owned by the active mod pack.
+			var edit struct{ SteamID, Connection string }
+			if json.Unmarshal(payload, &edit) != nil || !validPlayerID(edit.SteamID) || !playerConnection.MatchString(edit.Connection) {
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}
-			// Keep the affected player and server in the audit history, never
-			// the connection fingerprint or other request contents.
-			target = id + "/" + steamID
+			target = id + "/" + edit.SteamID
 			write = true
-		case "game.control", "inventory.edit", "message.send":
+		case "game.control", "message.send":
 			if action == "game.control" {
 				var command struct{ Event string }
 				if json.Unmarshal(payload, &command) != nil || command.Event != ch.mode {
@@ -91,8 +174,13 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 			}
 			write = true
 		default:
-			c.AbortWithStatus(http.StatusBadRequest)
-			return
+			steamID, change, ok := playerAction(action, string(payload))
+			if !ok {
+				c.AbortWithStatus(http.StatusBadRequest)
+				return
+			}
+			// Never log the connection, ban reason or other private fields.
+			target, write = id+"/"+steamID, change
 		}
 		result := ch.submit(c, &serverCommand{ID: rand.Text(), Action: action, Payload: payload})
 		if write {
