@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
@@ -410,19 +411,49 @@ func TestDeploymentHistoryChanges(t *testing.T) {
 		Configs: []string{config}, ConfigHashes: map[string]string{config: "new"}})
 	legacy := save(packs.Manifest{ID: strings.Repeat("e", 64), Disabled: []packs.Mod{updated}, Configs: []string{config}})
 	enabled := save(packs.Manifest{ID: strings.Repeat("f", 64), Mods: []packs.Mod{first}})
+	saveConfig := func(key, raw string, hashed bool) string {
+		t.Helper()
+		m := packs.Manifest{ID: strings.Repeat(key, 64), Configs: []string{config}}
+		if hashed {
+			m.ConfigHashes = map[string]string{config: fmt.Sprintf("%x", sha256.Sum256([]byte(raw)))}
+		}
+		path := filepath.Join(releaseDir(dir, save(m)), "ModConfigs")
+		if err := os.Mkdir(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, config), []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	const body = `{"private":42}`
+	modern := saveConfig("1", body, true)
+	old := saveConfig("2", body, false)
+	same := saveConfig("3", body, false)
+	edited := saveConfig("4", `{"private":43}`, false)
+	withBOM := saveConfig("5", "\ufeff"+body, false)
+	oversized := saveConfig("6", body+strings.Repeat(" ", int(packs.FileLimit(config))), false)
 	for _, tc := range []struct {
 		from, to, want string
 	}{
 		{empty, added, "Tool 1.0 (disabled)"},
 		{added, changed, "Tool 2.0 (disabled)"},
 		{changed, configured, config},
-		{legacy, configured, ""},
+		{legacy, configured, config + " (change unknown)"},
+		{old, modern, ""},
+		{modern, old, ""},
+		{old, same, ""},
+		{edited, modern, config},
+		{modern, edited, config},
+		{old, edited, config},
+		{withBOM, modern, config},
+		{modern, oversized, config + " (change unknown)"},
 		{enabled, empty, "Tool off"},
 		{enabled, changed, "Tool 2.0 (disabled)"},
 	} {
 		got, err := changes(dir, tc.from, tc.to)
 		if err != nil || strings.Join(got, ",") != tc.want {
-			t.Errorf("got %v, %v, want %q", got, err, tc.want)
+			t.Errorf("%s to %s: got %v, %v, want %q", tc.from[:1], tc.to[:1], got, err, tc.want)
 		}
 	}
 }

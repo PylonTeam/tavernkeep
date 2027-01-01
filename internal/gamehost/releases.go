@@ -2,6 +2,7 @@ package gamehost
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -285,6 +286,44 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 	return view, nil
 }
 
+// Legacy manifests can omit config hashes. Match the raw bytes hashed by
+// packs.Stage, including any BOM. An unreadable file has no known hash.
+func releaseConfigHash(dir string, m packs.Manifest, name string) string {
+	if hash := m.ConfigHashes[name]; hash != "" {
+		return hash
+	}
+	if !packs.ValidConfigName(name) {
+		return ""
+	}
+	root, err := os.OpenRoot(releaseDir(dir, m.ID))
+	if err != nil {
+		return ""
+	}
+	defer root.Close()
+	if info, err := root.Lstat("ModConfigs"); err != nil || !info.IsDir() {
+		return ""
+	}
+	path := filepath.Join("ModConfigs", name)
+	limit := packs.FileLimit(name)
+	info, err := root.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > limit {
+		return ""
+	}
+	f, err := root.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !os.SameFile(info, st) {
+		return ""
+	}
+	h := sha256.New()
+	if n, err := io.Copy(h, io.LimitReader(f, limit+1)); err != nil || n != info.Size() {
+		return ""
+	}
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
 // Include updates to disabled mods without losing the shorter "Tool off"
 // label for a simple toggle. Config contents never belong in the history.
 func changes(dir, from, to string) ([]string, error) {
@@ -326,9 +365,14 @@ func changes(dir, from, to string) ([]string, error) {
 		}
 	}
 	for _, name := range next.Configs {
-		// Older manifests list config names without hashes.
-		before, after := old.ConfigHashes[name], next.ConfigHashes[name]
-		if !slices.Contains(old.Configs, name) || before != "" && after != "" && before != after {
+		if !slices.Contains(old.Configs, name) {
+			list = append(list, name)
+			continue
+		}
+		before, after := releaseConfigHash(dir, old, name), releaseConfigHash(dir, next, name)
+		if before == "" || after == "" {
+			list = append(list, name+" (change unknown)")
+		} else if before != after {
 			list = append(list, name)
 		}
 	}
