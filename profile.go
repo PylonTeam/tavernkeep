@@ -168,6 +168,24 @@ func getInventoryHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, items)
 }
 
+// Credit the profile or hold the reward until the first character sync.
+// The caller commits this together with the match or achievement claim.
+func creditGems(tx *sql.Tx, id any, amount uint32) error {
+	if amount == 0 {
+		return nil
+	}
+	result, err := tx.Stmt(execIncreaseGemsStmt).Exec(amount, id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 0 {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO pending_gems(id, gems) VALUES(?, ?)
+		ON CONFLICT(id) DO UPDATE SET gems = gems + excluded.gems`, id, amount)
+	return err
+}
+
 func putCharacterHandler(c *gin.Context) {
 	if !checkVersionOne(c) {
 		return

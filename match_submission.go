@@ -183,7 +183,6 @@ func (m *CompletedMatch) insert(tx *sql.Tx, fingerprint string) error {
 
 func (m *CompletedMatch) insertPlayers(tx *sql.Tx) error {
 	player := tx.Stmt(execInsertMatchPlayerStmt)
-	gems := tx.Stmt(execIncreaseGemsStmt)
 	stat := tx.Stmt(execInsertMatchPlayerStatStmt)
 	itemStat := tx.Stmt(execInsertMatchPlayerItemStatStmt)
 	round := tx.Stmt(execInsertMatchPlayerRoundStmt)
@@ -191,10 +190,8 @@ func (m *CompletedMatch) insertPlayers(tx *sql.Tx) error {
 		if _, err := player.Exec(m.ID, id, p.Name, p.Team, p.Reward, p.Kills, p.Deaths, p.Winner, p.BossDamage); err != nil {
 			return err
 		}
-		if p.Reward > 0 {
-			if _, err := gems.Exec(p.Reward, id); err != nil {
-				return err
-			}
+		if err := creditGems(tx, id, p.Reward); err != nil {
+			return err
 		}
 		for key, value := range p.Stats {
 			if _, err := stat.Exec(m.ID, id, key, value); err != nil {

@@ -47,6 +47,21 @@ CREATE TABLE IF NOT EXISTS profile (
     CONSTRAINT gems_check CHECK (gems >= 0)
 );
 
+-- A player can finish a match or claim a reward before their first
+-- character sync. Move the balance with that insert in the same transaction.
+CREATE TABLE IF NOT EXISTS pending_gems (
+    id TEXT PRIMARY KEY NOT NULL,
+    gems INTEGER NOT NULL CHECK (gems > 0)
+);
+
+CREATE TRIGGER IF NOT EXISTS credit_pending_gems AFTER INSERT ON profile
+WHEN EXISTS (SELECT 1 FROM pending_gems WHERE id = NEW.id)
+BEGIN
+    UPDATE profile SET gems = gems + (SELECT gems FROM pending_gems WHERE id = NEW.id)
+        WHERE id = NEW.id;
+    DELETE FROM pending_gems WHERE id = NEW.id;
+END;
+
 CREATE TABLE IF NOT EXISTS product (
     prototype TEXT NOT NULL,
     name TEXT NOT NULL,

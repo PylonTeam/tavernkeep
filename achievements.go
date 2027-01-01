@@ -140,7 +140,7 @@ func progressAchievement(ctx *achievementProgressContext, id uint64, aRef Achiev
 
 	initialProgress := a.Progress
 	if delta != nil {
-		a.Progress = min(a.Target, a.Progress+*delta)
+		a.Progress = uint32(min(uint64(a.Target), uint64(a.Progress)+uint64(*delta)))
 	} else {
 		a.Progress = a.Target
 	}
@@ -245,11 +245,9 @@ func claimAchievementHandler(c *gin.Context) {
 	a.ClaimedAt = new(time.Time)
 	*a.ClaimedAt = time.Unix(claimedAt, 0)
 
-	if a.Reward > 0 {
-		if _, err = tx.Stmt(execIncreaseGemsStmt).Exec(a.Reward, id); err != nil {
-			abortDatabaseDetail(c, err)
-			return
-		}
+	if err := creditGems(tx, id, a.Reward); err != nil {
+		abortDatabase(c, err)
+		return
 	}
 
 	if err := tx.Commit(); err != nil {
