@@ -33,10 +33,6 @@ type Item struct {
 }
 
 func listProductsHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
-
 	type requestQuery struct {
 		Prototype *string `form:"prototype"`
 	}
@@ -49,7 +45,7 @@ func listProductsHandler(c *gin.Context) {
 
 	tx, err := db.Begin()
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -68,11 +64,11 @@ func listProductsHandler(c *gin.Context) {
 		return nil
 	}, query.Prototype)
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -80,10 +76,6 @@ func listProductsHandler(c *gin.Context) {
 }
 
 func purchaseProductHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
-
 	id, ok := steamPlayer(c)
 	if !ok {
 		return
@@ -102,7 +94,7 @@ func purchaseProductHandler(c *gin.Context) {
 
 	tx, err := db.Begin()
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -110,7 +102,7 @@ func purchaseProductHandler(c *gin.Context) {
 	var count int
 	err = tx.Stmt(queryInventoryItemCountStmt).QueryRow(item.Prototype, item.Name, id).Scan(&count)
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -126,14 +118,14 @@ func purchaseProductHandler(c *gin.Context) {
 		abortStatusError(c, http.StatusNotFound, ErrProductDoesNotExist)
 		return
 	} else if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
 	if accolade != nil {
 		var count int
 		if err = tx.Stmt(queryAccoladeStmt).QueryRow(*accolade, id).Scan(&count); err != nil {
-			abortDatabaseDetail(c, err)
+			abortDatabase(c, err)
 			return
 		}
 
@@ -146,7 +138,7 @@ func purchaseProductHandler(c *gin.Context) {
 	if achievementName != nil && achievementMode != nil {
 		var count int
 		if err = tx.Stmt(queryAchievementClaimedStmt).QueryRow(achievementName, achievementMode, id).Scan(&count); err != nil {
-			abortDatabaseDetail(c, err)
+			abortDatabase(c, err)
 			return
 		}
 
@@ -159,13 +151,13 @@ func purchaseProductHandler(c *gin.Context) {
 	if *item.PurchasePrice > 0 {
 		result, err := tx.Stmt(execReduceGemsStmt).Exec(item.PurchasePrice, id)
 		if err != nil {
-			abortDatabaseDetail(c, err)
+			abortDatabase(c, err)
 			return
 		}
 
 		affected, err := result.RowsAffected()
 		if err != nil {
-			abortDatabaseDetail(c, fmt.Errorf("cannot get rows affected: %w", err))
+			abortDatabase(c, fmt.Errorf("cannot get rows affected: %w", err))
 			return
 		}
 
@@ -177,14 +169,14 @@ func purchaseProductHandler(c *gin.Context) {
 
 	var issued int64
 	if err := tx.Stmt(execInsertItemStmt).QueryRow(item.Prototype, item.Name, id, item.PurchasePrice, accolade).Scan(&issued); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
 	item.Issued = time.Unix(issued, 0)
 
 	if err := tx.Commit(); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 

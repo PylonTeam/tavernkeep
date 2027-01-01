@@ -33,9 +33,6 @@ type leaderboardQuery struct {
 }
 
 func calcLeaderboardHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
 	var q leaderboardQuery
 	if err := c.ShouldBindQuery(&q); err != nil {
 		abortStatusError(c, http.StatusBadRequest, fmt.Errorf("%w: %w", ErrMalformedQuery, err))

@@ -74,22 +74,77 @@ func TestGamePurchasesAndRewards(t *testing.T) {
 
 func TestGameDatabaseErrors(t *testing.T) {
 	conn := arenasTestDB(t)
-	arenasTestExec(t, conn, "DROP TABLE profile; DROP TABLE product")
+	arenasTestExec(t, conn, "DROP TABLE profile; DROP TABLE product; DROP TABLE achievement_def; DROP TABLE accolade; DROP TABLE official")
 	for _, tc := range []struct {
 		handler gin.HandlerFunc
-		want    string
+		table   string
 	}{
-		{getProfileHandler, `{"errorText":"database issue"}`},
-		{listProductsHandler, `{"errorText":"database issue: no such table: product"}`},
+		{getProfileHandler, "profile"},
+		{listProductsHandler, "product"},
+		{getAccoladesHandler, "accolade"},
+		{progressAchievementHandler, "achievement_def"},
+		{officialAuthHandler, "official"},
 	} {
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
-		c.Request = httptest.NewRequest("GET", "/?id=42", nil)
-		c.Set("version", uint32(1))
+		c.Request = httptest.NewRequest("POST", "/?id=42", strings.NewReader(`{"id":"42","achievement":{"name":"first","gameMode":"duels"}}`))
+		c.Request.Header.Set("Authorization", "Bearer fixture")
 		tc.handler(c)
-		if w.Code != 500 || w.Body.String() != tc.want || !c.IsAborted() ||
-			len(c.Errors) != 1 || !errors.Is(c.Errors[0], ErrDatabase) {
-			t.Errorf("unexpected response %d %q or logged errors %v", w.Code, w.Body, c.Errors)
+		if w.Code != 500 || w.Body.String() != `{"errorText":"database issue"}` || !c.IsAborted() ||
+			len(c.Errors) != 1 || !errors.Is(c.Errors[0], ErrDatabase) || !strings.Contains(c.Errors.String(), "no such table: "+tc.table) {
+			t.Errorf("%s: unexpected response %d %q or logged errors %v", tc.table, w.Code, w.Body, c.Errors)
 		}
+	}
+}
+
+func TestGameAPIVersions(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("TAVERNKEEP_HOST_SOCKET", "")
+	history, err := newPopulationHistory(arenasTestDB(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := newRouter(t.Context(), &serverBrowser{population: history})
+	for _, tc := range []struct {
+		method, path string
+		status       int
+	}{
+		{"GET", "/shop/invalid", 404},
+		{"GET", "/shop/v0", 404},
+		{"GET", "/shop/v01", 400},
+		{"GET", "/shop/v1junk", 400},
+		{"GET", "/match/v2", 400},
+		{"POST", "/match/v2junk", 400},
+		{"GET", "/achievements/v2", 400},
+		{"POST", "/achievements/v2", 400},
+		{"POST", "/achievements/claim/v2", 400},
+	} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), ErrVersion.Error()) {
+			t.Errorf("%s %s returned %d %q, want %d version error", tc.method, tc.path, w.Code, w.Body, tc.status)
+		}
+	}
+}
+
+func TestGameAccoladeOwners(t *testing.T) {
+	conn := arenasTestDB(t)
+	r := gin.New()
+	r.GET("/accolades/:v", requireVersionHandler, getAccoladesHandler)
+	check := func(query string, status int, body string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/accolades/v1"+query, nil))
+		if w.Code != status || w.Body.String() != body {
+			t.Errorf("%q returned %d %q, want %d %q", query, w.Code, w.Body, status, body)
+		}
+	}
+	check("", 200, "{}")
+	check("?owners=all", 200, "{}")
+	arenasTestExec(t, conn, `INSERT INTO accolade(name,owner) VALUES ('gold','17'),('silver','42'),('gold','42')`)
+	check("", 200, `{"gold":"17","silver":"42"}`)
+	check("?owners=all", 200, `{"gold":["17","42"],"silver":["42"]}`)
+	for _, q := range []string{"?owners=", "?owners=no", "?owners=all&owners=all", "?owners=%XX"} {
+		check(q, 400, `{"errorText":"malformed query"}`)
 	}
 }

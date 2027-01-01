@@ -226,6 +226,5 @@ func adminMatchDiagnosticsHandler(c *gin.Context) {
 			return
 		}
 	}
-	c.Error(fmt.Errorf("%w: read match diagnostics: %w", ErrDatabase, err))
-	abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+	abortDatabase(c, fmt.Errorf("read match diagnostics: %w", err))
 }

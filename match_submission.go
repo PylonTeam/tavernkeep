@@ -125,15 +125,26 @@ func recordMatch(m Match, official OfficialIdentity) (CompletedMatch, bool, erro
 	defer tx.Rollback()
 	saved := CompletedMatch{Match: m, OfficialIdentity: official.Subject}
 	var recorded int64
-	var same bool
-	err = tx.QueryRow(`SELECT m.id, m.recorded, m.replay_url, r.digest = ?1
+	var same, unbound bool
+	err = tx.QueryRow(`SELECT m.id, m.recorded, m.replay_url, r.digest = ?1, r.token = ''
 		FROM match_receipt r JOIN match m ON m.id = r.match_id
 		WHERE ((r.digest = ?1 AND (r.token = '' OR ?2 = '')) OR (r.token = ?2 AND ?2 <> ''))
-		AND m.official_identity_fingerprint = ?3 AND m.game_mode = ?4`,
-		hash[:], token, official.Fingerprint, m.GameMode).Scan(&saved.ID, &recorded, &saved.ReplayUrl, &same)
+		AND m.official_identity_fingerprint = ?3 AND m.game_mode = ?4
+		ORDER BY r.token = ?2 DESC, m.id LIMIT 1`,
+		hash[:], token, official.Fingerprint, m.GameMode).Scan(&saved.ID, &recorded, &saved.ReplayUrl, &same, &unbound)
 	if err == nil {
 		if !same {
 			return CompletedMatch{}, false, errMatchConflict
+		}
+		// An Adventure backup may arrive before the full report. Bind
+		// its token once so later conflicts also return 409.
+		if unbound && token != "" {
+			if _, err := tx.Exec("UPDATE match_receipt SET token = ? WHERE match_id = ?", token, saved.ID); err != nil {
+				return CompletedMatch{}, false, err
+			}
+			if err := tx.Commit(); err != nil {
+				return CompletedMatch{}, false, err
+			}
 		}
 		saved.Recorded = time.Unix(recorded, 0)
 		return saved, false, nil

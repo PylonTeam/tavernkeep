@@ -123,10 +123,6 @@ func (b *serverBrowser) delayed(c *gin.Context) {
 
 func (b *serverBrowser) serve(c *gin.Context, delayed bool) {
 	c.Header("Cache-Control", "no-store")
-	if c.GetUint32("version") != 1 || c.Param("v") != "v1" {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
-		return
-	}
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	id := query.Get("id")
 	if err != nil || len(query) > 1 || len(query) == 1 && (id == "" || len(query["id"]) != 1) {

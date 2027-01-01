@@ -127,7 +127,7 @@ func prepareStatements() error {
 	prepare(&queryEquipmentStmt, "SELECT prototype, name FROM item WHERE equipped = TRUE AND owner = ?")
 	prepare(&queryInventoryStmt, "SELECT prototype, name, issued, purchase_price FROM item WHERE owner = ?")
 	prepare(&queryInventoryItemCountStmt, "SELECT COUNT() FROM item WHERE prototype = ? AND name = ? AND owner = ?")
-	prepare(&queryAccoladesStmt, "SELECT name, owner FROM accolade")
+	prepare(&queryAccoladesStmt, "SELECT name, owner FROM accolade ORDER BY name, owner")
 	prepare(&queryAccoladeStmt, "SELECT COUNT() FROM accolade WHERE name = ? AND owner = ?")
 
 	// Equipping an item unequips the others of the same prototype.

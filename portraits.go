@@ -27,10 +27,6 @@ func validPlayerID(raw string) bool {
 }
 
 func portraitsHandler(c *gin.Context) {
-	if c.Param("v") != "v1" {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
-		return
-	}
 	q, err := url.ParseQuery(c.Request.URL.RawQuery)
 	ids := strings.SplitN(q.Get("ids"), ",", 101)
 	if err != nil || len(q) != 1 || len(q["ids"]) != 1 || len(ids) > 100 {

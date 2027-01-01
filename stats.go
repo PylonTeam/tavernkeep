@@ -30,9 +30,6 @@ func invalidateStatsSummary() {
 }
 
 func statsSummaryHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
 	modes, ttl, err := statsSummary(c.Request.Context())
 	if err != nil {
 		abortDatabase(c, err)

@@ -97,10 +97,6 @@ func (p *populationHistory) save(ctx context.Context, rows []serverRow, minute i
 }
 
 func populationRange(c *gin.Context) (string, int, bool) {
-	if c.GetUint32("version") != 1 || c.Param("v") != "v1" {
-		abortStatusError(c, http.StatusBadRequest, ErrVersion)
-		return "", 0, false
-	}
 	query, err := url.ParseQuery(c.Request.URL.RawQuery)
 	id := query.Get("id")
 	hours := 24
@@ -132,8 +128,7 @@ func (p *populationHistory) handle(c *gin.Context) {
 	}
 	samples, err := p.samples(c.Request.Context(), id, hours, time.Now())
 	if err != nil {
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	c.Header("Cache-Control", "public, max-age=15")

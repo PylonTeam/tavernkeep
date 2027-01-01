@@ -61,34 +61,47 @@ func readSteamApiKey() (string, error) {
 }
 
 func getAccoladesHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
+	query, err := url.ParseQuery(c.Request.URL.RawQuery)
+	owners, all := query["owners"]
+	if err != nil || all && (len(owners) != 1 || owners[0] != "all") {
+		abortStatusError(c, http.StatusBadRequest, ErrMalformedQuery)
 		return
 	}
 
-	rows, err := queryAccoladesStmt.Query()
+	rows, err := queryAccoladesStmt.QueryContext(c.Request.Context())
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	defer rows.Close()
 
 	accolades := map[string]string{}
+	allOwners := map[string][]string{}
 	for rows.Next() {
 		var name, owner string
 
 		if err := rows.Scan(&name, &owner); err != nil {
-			abortDatabaseDetail(c, err)
+			abortDatabase(c, err)
 			return
 		}
 
-		accolades[name] = owner
+		if all {
+			allOwners[name] = append(allOwners[name], owner)
+		} else if _, exists := accolades[name]; !exists {
+			// Legacy clients expect a string. Keep the first owner in SQL order.
+			accolades[name] = owner
+		}
 	}
 
 	if err := rows.Err(); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
+	if all {
+		c.JSON(http.StatusOK, allOwners)
+		return
+	}
 	c.JSON(http.StatusOK, accolades)
 }
 
@@ -148,29 +161,6 @@ func initS3() error {
 	s3Client, s3ReplayBucket, s3Endpoint = client, bucket, bucket+"."+u.Host
 
 	return nil
-}
-
-func requireVersionHandler(c *gin.Context) {
-	version, hasVersion := c.Params.Get("v")
-	if !hasVersion {
-		abortStatusError(c, http.StatusNotFound, fmt.Errorf("%w: missing", ErrVersion))
-		return
-	}
-
-	var versionNum uint32
-	if _, err := fmt.Sscanf(version, "v%d", &versionNum); err != nil {
-		abortStatusError(c, http.StatusNotFound, fmt.Errorf("%w: unscanned", ErrVersion))
-		return
-	}
-
-	if versionNum == 0 {
-		abortStatusError(c, http.StatusNotFound, fmt.Errorf("%w: invalid", ErrVersion))
-		return
-	}
-
-	c.Set("version", versionNum)
-
-	c.Next()
 }
 
 func corsPublic(c *gin.Context) {

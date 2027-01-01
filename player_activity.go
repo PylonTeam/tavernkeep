@@ -52,8 +52,7 @@ func (p *populationHistory) receiveActivity(c *gin.Context) {
 		ON CONFLICT (server_id, event_id) DO NOTHING`,
 		id, e.ID, e.At, e.SteamID, e.Name, e.Action)
 	if err != nil {
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -70,8 +69,7 @@ func (p *populationHistory) activity(c *gin.Context) {
 		FROM player_activity WHERE server_id = ? AND at_ms > ? AND at_ms <= ?
 		ORDER BY at_ms DESC, rowid DESC LIMIT 100`, id, now.Add(-time.Duration(hours)*time.Hour).UnixMilli(), now.UnixMilli())
 	if err != nil {
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	defer rows.Close()
@@ -79,15 +77,13 @@ func (p *populationHistory) activity(c *gin.Context) {
 	for rows.Next() {
 		var e playerEvent
 		if err = rows.Scan(&e.ID, &e.At, &e.SteamID, &e.Name, &e.Action); err != nil {
-			c.Error(err)
-			abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+			abortDatabase(c, err)
 			return
 		}
 		events = append(events, e)
 	}
 	if err = rows.Err(); err != nil {
-		c.Error(err)
-		abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
+		abortDatabase(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"id": id, "hours": hours, "events": events})

@@ -173,6 +173,17 @@ func TestMatchRetry(t *testing.T) {
 	if w := post("test", strings.Replace(legacy, `"team":1`, `"team": 1`, 1)); w.Code != 200 {
 		t.Fatal(w.Code, w.Body)
 	}
+	withToken := strings.Replace(legacy, `"metrics":{}`, `"metrics":{},"mapReplayToken":"0123456789abcdef0123456789abcdef"`, 1)
+	if w := post("test", withToken); w.Code != 200 {
+		t.Fatal(w.Code, w.Body)
+	}
+	changed := strings.Replace(withToken, `"reward":3`, `"reward":4`, 1)
+	if w := post("test", changed); w.Code != 409 {
+		t.Fatal(w.Code, w.Body)
+	}
+	if err := conn.QueryRow("SELECT gems FROM profile WHERE id=42").Scan(&gems); err != nil || gems != 14 {
+		t.Fatalf("unexpected credit after conflicting retry: %d %v", gems, err)
+	}
 }
 
 func TestSlowReplayAndRetry(t *testing.T) {

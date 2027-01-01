@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -19,12 +20,29 @@ func abortStatusError(c *gin.Context, httpCode int, err error) {
 	c.AbortWithStatusJSON(httpCode, ErrorBody{ErrorText: err.Error()})
 }
 
-func checkVersionOne(c *gin.Context) bool {
-	if c.GetUint32("version") == 1 {
-		return true
+func requireVersionHandler(c *gin.Context) {
+	v := c.Param("v")
+	switch {
+	case v == "v1":
+		c.Set("version", uint32(1))
+	case v == "v2" && c.Request.Method == http.MethodPost && c.FullPath() == "/match/:v":
+		c.Set("version", uint32(2))
+	default:
+		// Keep the existing 404 for invalid paths and 400 for unsupported
+		// versions. A numeric prefix alone never selects a handler.
+		var n uint32
+		if v == "" {
+			abortStatusError(c, http.StatusNotFound, fmt.Errorf("%w: missing", ErrVersion))
+		} else if _, err := fmt.Sscanf(v, "v%d", &n); err != nil {
+			abortStatusError(c, http.StatusNotFound, fmt.Errorf("%w: unscanned", ErrVersion))
+		} else if n == 0 {
+			abortStatusError(c, http.StatusNotFound, fmt.Errorf("%w: invalid", ErrVersion))
+		} else {
+			abortStatusError(c, http.StatusBadRequest, ErrVersion)
+		}
+		return
 	}
-	abortStatusError(c, http.StatusBadRequest, ErrVersion)
-	return false
+	c.Next()
 }
 
 func steamPlayer(c *gin.Context) (any, bool) {
@@ -35,14 +53,11 @@ func steamPlayer(c *gin.Context) (any, bool) {
 	return id, ok
 }
 
+// Keep the cause for Gin and Sentry, but never send SQL details to a client.
 func abortDatabase(c *gin.Context, err error) {
-	c.Error(fmt.Errorf("%w: %w", ErrDatabase, err))
-	abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
-}
-
-// Preserve the detailed error text returned by older game endpoints.
-func abortDatabaseDetail(c *gin.Context, err error) {
-	err = fmt.Errorf("%w: %w", ErrDatabase, err)
+	if !errors.Is(err, ErrDatabase) {
+		err = fmt.Errorf("%w: %w", ErrDatabase, err)
+	}
 	c.Error(err)
-	abortStatusError(c, http.StatusInternalServerError, err)
+	abortStatusError(c, http.StatusInternalServerError, ErrDatabase)
 }

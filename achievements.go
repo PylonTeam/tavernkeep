@@ -43,7 +43,7 @@ func getAchievementsHandler(c *gin.Context) {
 
 	tx, err := db.Begin()
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -59,7 +59,7 @@ func getAchievementsHandler(c *gin.Context) {
 		return nil
 	}, query.GameMode)
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -87,11 +87,11 @@ func getAchievementsHandler(c *gin.Context) {
 		return nil
 	}, query.GameMode, id)
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	if err := tx.Commit(); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -169,7 +169,7 @@ func progressAchievementHandler(c *gin.Context) {
 
 	tx, err := db.Begin()
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -178,23 +178,19 @@ func progressAchievementHandler(c *gin.Context) {
 
 	a, err := progressAchievement(ctx, b.ID, b.Achievement, b.Delta, true)
 	if err != nil {
-		var httpCode int
-
-		if errors.Is(err, ErrAchievementDoesNotExist) {
-			httpCode = http.StatusNotFound
-		} else if errors.Is(err, ErrAchievementNoDeltaZero) || errors.Is(err, ErrAchievementNoExtMut) || errors.Is(err, ErrAchievementAlreadyClaimed) {
-			httpCode = http.StatusBadRequest
-		} else {
-			httpCode = http.StatusInternalServerError
-			c.Error(err)
+		switch {
+		case errors.Is(err, ErrAchievementDoesNotExist):
+			abortStatusError(c, http.StatusNotFound, err)
+		case errors.Is(err, ErrAchievementNoDeltaZero), errors.Is(err, ErrAchievementNoExtMut), errors.Is(err, ErrAchievementAlreadyClaimed):
+			abortStatusError(c, http.StatusBadRequest, err)
+		default:
+			abortDatabase(c, err)
 		}
-
-		abortStatusError(c, httpCode, err)
 		return
 	}
 
 	if err := tx.Commit(); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -218,7 +214,7 @@ func claimAchievementHandler(c *gin.Context) {
 
 	tx, err := db.Begin()
 	if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	defer tx.Rollback()
@@ -230,7 +226,7 @@ func claimAchievementHandler(c *gin.Context) {
 		abortStatusError(c, http.StatusNotFound, ErrAchievementDoesNotExist)
 		return
 	} else if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 
@@ -239,7 +235,7 @@ func claimAchievementHandler(c *gin.Context) {
 		c.Status(http.StatusBadRequest)
 		return
 	} else if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 	a.ClaimedAt = new(time.Time)
@@ -251,7 +247,7 @@ func claimAchievementHandler(c *gin.Context) {
 	}
 
 	if err := tx.Commit(); err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 

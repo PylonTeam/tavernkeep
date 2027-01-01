@@ -23,10 +23,6 @@ type Appearance struct {
 }
 
 func getProfileHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
-
 	type requestQuery struct {
 		ID uint64 `form:"id" binding:"required"`
 	}
@@ -87,10 +83,6 @@ func getProfileHandler(c *gin.Context) {
 }
 
 func equipItemHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
-
 	id, ok := steamPlayer(c)
 	if !ok {
 		return
@@ -129,10 +121,6 @@ func equipItemHandler(c *gin.Context) {
 }
 
 func getInventoryHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
-
 	id, ok := steamPlayer(c)
 	if !ok {
 		return
@@ -187,10 +175,6 @@ func creditGems(tx *sql.Tx, id any, amount uint32) error {
 }
 
 func putCharacterHandler(c *gin.Context) {
-	if !checkVersionOne(c) {
-		return
-	}
-
 	id, ok := steamPlayer(c)
 	if !ok {
 		return
@@ -222,20 +206,20 @@ func putCharacterHandler(c *gin.Context) {
 	if execMoveLegacyGemsStmt != nil && deleteLegacyGemsStmt != nil {
 		result, err := tx.Stmt(execMoveLegacyGemsStmt).Exec(id)
 		if err != nil {
-			abortDatabaseDetail(c, err)
+			abortDatabase(c, err)
 			return
 		}
 
 		affected, err := result.RowsAffected()
 		if err != nil {
-			abortDatabaseDetail(c, fmt.Errorf("cannot get rows affected: %w", err))
+			abortDatabase(c, fmt.Errorf("cannot get rows affected: %w", err))
 			return
 		}
 
 		if affected == 1 {
 			_, err = tx.Stmt(deleteLegacyGemsStmt).Exec(id)
 			if err != nil {
-				abortDatabaseDetail(c, err)
+				abortDatabase(c, err)
 				return
 			}
 		}

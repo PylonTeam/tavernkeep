@@ -138,7 +138,7 @@ func officialAuthHandler(c *gin.Context) {
 		abortStatusError(c, http.StatusUnauthorized, ErrNoOfficialAuth)
 		return
 	} else if err != nil {
-		abortDatabaseDetail(c, err)
+		abortDatabase(c, err)
 		return
 	}
 

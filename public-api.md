@@ -3,6 +3,24 @@
 Anonymous GET routes allow the GitHub Pages origin at
 `https://emyhrberg.github.io`. Local Vite development proxies only public reads.
 
+## Game API versions and accolades
+
+Use the exact version segment `v1` for game API reads and JSON writes.
+`POST /match/v2` accepts a multipart match submission with a replay.
+The separate match log upload still uses `PUT /match-logs/v2/:id`.
+Unsupported versions such as `v3` and suffixes such as `v1extra` return
+400. Missing or nonnumeric version paths and `v0` return 404.
+Game API database failures return 500 with `{"errorText":"database issue"}`.
+Gin retains the underlying error for server-side reporting.
+
+`GET /accolades/v1?owners=all` returns every owner as a SteamID string,
+grouped by accolade and sorted lexicographically within each array.
+For example, `{"gold":["17","42"],"silver":["42"]}` lists two gold holders.
+The original `GET /accolades/v1` returns the first owner in that order as
+a single string per accolade, such as `{"gold":"17","silver":"42"}`.
+Both forms return `{}` when there are no accolades. Supplying `owners`
+more than once or with a value other than `all` returns 400.
+
 ## Website sign-in
 
 The website at `https://emyhrberg.github.io/PylonWebsite/` calls
