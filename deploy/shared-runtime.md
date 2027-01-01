@@ -12,6 +12,9 @@ empty.
 | `server/banlist.txt` and `server/steam_appid.txt` inside the unit | Separate files under `/pylon/servers/<id>/` |
 | Steam home, workshop, worlds, mods, configs and characters | Each server's `home/` and `save/` |
 
+The [gamemode package store](deployments.md) remains independent. A runtime
+assignment changes neither the selected world nor the mod release.
+
 ## Install and migrate
 
 1. The helper assumes the new layout is in place. It does not move data or

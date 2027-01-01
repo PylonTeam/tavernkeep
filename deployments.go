@@ -1,13 +1,25 @@
 package main
 
 import (
+	"cmp"
+	"context"
+	"io"
 	"log"
+	"net/http"
+	"slices"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"resin/tavernkeep/internal/gamehost"
+	"resin/tavernkeep/internal/packs"
 )
 
+type deploymentClient interface {
+	Deploy(context.Context, string, string, string, io.Reader) (gamehost.Deployment, int, error)
+}
+
 // Keep actor and result, never commands, chat, inventory contents or raw files.
+// Deployment actions are persisted atomically with the release on the host.
 func (a *webAuth) audit(c *gin.Context, id, action string) {
 	result := "accepted"
 	code := c.Writer.Status()
@@ -19,4 +31,92 @@ func (a *webAuth) audit(c *gin.Context, id, action string) {
 	if _, err := a.db.Exec("INSERT INTO admin_events(at,actor,action,target,result) VALUES(?,?,?,?,?)", time.Now().UnixMilli(), actor, action, id, result); err != nil {
 		log.Printf("save admin event: %v", err)
 	}
+}
+
+func (a *webAuth) history(ctx context.Context, view *gamehost.Deployment) error {
+	rows, err := a.db.QueryContext(ctx, "SELECT at,actor,action,target,result FROM admin_events ORDER BY id DESC LIMIT 50")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ev gamehost.Audit
+		var target string
+		if err := rows.Scan(&ev.At, &ev.Actor, &ev.Action, &target, &ev.Result); err != nil {
+			return err
+		}
+		ev.Targets = []string{target}
+		view.History = append(view.History, ev)
+	}
+	slices.SortStableFunc(view.History, func(a, b gamehost.Audit) int { return cmp.Compare(b.At, a.At) })
+	return rows.Err()
+}
+
+// The website may see the last fresh game manifest, not player details. This
+// is deliberately separate from both next-start and last-installed versions.
+func (b *serverBrowser) runningVersions(view *gamehost.Deployment) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for i, s := range view.Servers {
+		for _, row := range b.rows {
+			if s.ID == row.ID && !row.Stale && time.Since(row.CheckedAt) < 2*serverTTL && (row.State == "online" || row.State == "full") {
+				for _, m := range row.RequiredMods {
+					view.Servers[i].Running = append(view.Servers[i].Running, packs.Mod{Name: m.Name, Version: m.Version, Hash: m.Hash})
+				}
+			}
+		}
+	}
+}
+
+func registerDeployments(r *gin.Engine, auth *webAuth, host hostClient, servers *serverBrowser, deployers string) {
+	endpoint := func(c *gin.Context) {
+		client, ok := host.(deploymentClient)
+		if !ok {
+			c.JSON(503, gin.H{"error": "Deployment management is unavailable."})
+			return
+		}
+		actor := c.GetString("webAdmin")
+		trusted := listedSteamID(deployers, actor)
+		mode := c.Query("mode")
+		var body io.Reader
+		if c.Request.Method == http.MethodPost {
+			// A .tmod runs code on the game account. Approval of releases is opt-in
+			// even for site admins. Read both lists on each new request.
+			if !trusted {
+				c.JSON(403, gin.H{"error": "Deployment access required."})
+				return
+			}
+			if c.ContentType() != "multipart/form-data" || c.Request.ContentLength > gamehost.UploadLimit {
+				c.JSON(400, gin.H{"error": "Use a multipart upload up to 128 MiB."})
+				return
+			}
+			mode = ""
+			body = http.MaxBytesReader(c.Writer, c.Request.Body, gamehost.UploadLimit)
+		} else if mode != "adventure" && mode != "arenas" && mode != "duels" {
+			c.JSON(400, gin.H{"error": "Invalid gamemode."})
+			return
+		}
+		view, code, err := client.Deploy(c.Request.Context(), mode, actor, c.GetHeader("Content-Type"), body)
+		if err != nil {
+			if body != nil {
+				defer auth.audit(c, "deployment", "deployment.request")
+			}
+			c.JSON(code, gin.H{"error": err.Error()})
+			return
+		}
+		view.CanDeploy = trusted
+		if servers != nil {
+			servers.runningVersions(&view)
+		}
+		if err = auth.history(c.Request.Context(), &view); err != nil {
+			log.Printf("read admin events: %v", err)
+		}
+		c.JSON(http.StatusOK, view)
+	}
+	private := func(c *gin.Context) {
+		c.Header("Cache-Control", "private, no-store")
+		c.Header("X-Content-Type-Options", "nosniff")
+	}
+	r.GET("/admin/deployments", private, auth.requireAdmin, endpoint)
+	r.POST("/admin/deployments", private, auth.requireAdmin, endpoint)
 }

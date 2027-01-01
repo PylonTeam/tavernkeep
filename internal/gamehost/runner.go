@@ -17,7 +17,14 @@ import (
 // server must not prevent this instance from starting.
 func RunGame(ctx context.Context, cfg Config, id string) error {
 	return withWorld(cfg, id, func(s *instance, file string) error {
-		return s.runGame(ctx, file)
+		return s.runGame(ctx, cfg.PackRoot, file)
+	})
+}
+
+// PreparePack installs a stopped slot's assignment without launching tML.
+func PreparePack(cfg Config, id string) error {
+	return withWorld(cfg, id, func(s *instance, file string) error {
+		return installAssigned(cfg.PackRoot, s.config, file)
 	})
 }
 
@@ -62,7 +69,7 @@ func withWorld(cfg Config, id string, use func(*instance, string) error) error {
 	return use(s, file)
 }
 
-func (s *instance) runGame(ctx context.Context, file string) error {
+func (s *instance) runGame(ctx context.Context, packRoot, file string) error {
 	if file == "" {
 		return errors.New("select an available world before starting")
 	}
@@ -77,6 +84,9 @@ func (s *instance) runGame(ctx context.Context, file string) error {
 		}
 	}}
 	output.set("preparing", "")
+	if err := installAssigned(packRoot, s.config, file); err != nil {
+		return fmt.Errorf("prepare assigned game files: %w", err)
+	}
 
 	launch := s.config.Launch
 	args := append([]string{}, launch.Args...)

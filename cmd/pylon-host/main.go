@@ -22,18 +22,22 @@ func main() {
 	config := flag.String("config", "/etc/pylon/host.json", "operator-owned server definitions")
 	socket := flag.String("socket", "/run/pylon-host/control.sock", "private Unix socket")
 	game := flag.String("game", "", "run one configured game under systemd")
+	prepare := flag.String("prepare-pack", "", "install a stopped server's assigned pack without starting the game")
 	flag.Parse()
+	if *prepare != "" && *game != "" {
+		log.Fatal("choose either -game or -prepare-pack")
+	}
 	if os.Geteuid() == 0 {
 		log.Fatal("run as an unprivileged service account")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *config, *socket, *game); err != nil {
+	if err := run(ctx, *config, *socket, *game, *prepare); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, configPath, socket, game string) error {
+func run(ctx context.Context, configPath, socket, game, prepare string) error {
 	f, err := os.Open(configPath)
 	if err != nil {
 		return err
@@ -48,6 +52,9 @@ func run(ctx context.Context, configPath, socket, game string) error {
 	if dec.Decode(new(any)) != io.EOF {
 		return fmt.Errorf("trailing data in host config")
 	}
+	if prepare != "" {
+		return gamehost.PreparePack(cfg, prepare)
+	}
 	if game != "" {
 		return gamehost.RunGame(ctx, cfg, game)
 	}
@@ -56,6 +63,7 @@ func run(ctx context.Context, configPath, socket, game string) error {
 		return err
 	}
 	defer host.Close()
+	host.LinkDefaults()
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		return err

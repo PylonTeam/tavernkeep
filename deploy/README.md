@@ -5,12 +5,17 @@ worlds and listens on a private Unix socket for admin requests from Tavernkeep.
 An independent [systemd template](pylon-game@.service) runs each configured
 game. For example, `pylon-game@adventure-1.service` starts the same binary with
 `-game adventure-1`. Its only game child has a console pipe for saving on exit.
-Replacing the shared runner can cause automatic service restarts, and a
-backend restart interrupts in-memory map recording.
+Assign mod updates for the next game start with the [deployment CLI](deployments.md).
+Keep stop and restart commands separate from deployments. Replacing the shared
+runner can cause automatic service restarts, and a backend restart interrupts
+in-memory map recording.
 
 The [example](pylon-host.example.json) puts each game under `/pylon/servers/<id>/`.
 Games can [share a read-only build](shared-runtime.md) from
 `/pylon/tModLoader/<version>/`.
+For shared mods, file uploads and selective releases, see the
+[deployment guide](deployments.md). Hosts without `packRoot` can still start
+existing worlds.
 
 ## Setup
 

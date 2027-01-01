@@ -1,4 +1,5 @@
 {
+  "packRoot": "/pylon/gamemodes",
   "servers": [
     {
       "id": "adventure-1",

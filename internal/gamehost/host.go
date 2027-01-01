@@ -20,7 +20,8 @@ import (
 )
 
 type Config struct {
-	Servers []Server `json:"servers"`
+	PackRoot string   `json:"packRoot,omitempty"`
+	Servers  []Server `json:"servers"`
 }
 
 type Server struct {
@@ -45,6 +46,7 @@ type Edit struct {
 }
 
 type Status struct {
+	Atlas        *Dimensions `json:"atlas,omitempty"`
 	Health       *Health     `json:"health,omitempty"`
 	Specs        []SpecGroup `json:"specs,omitempty"`
 	Revision     string      `json:"revision"`
@@ -58,15 +60,17 @@ type Status struct {
 }
 
 type Host struct {
-	unit    unitCommand
-	config  Config
-	servers map[string]*instance
-	ctx     context.Context
-	cancel  context.CancelFunc
-	jobs    sync.WaitGroup
+	releases sync.Mutex
+	unit     unitCommand
+	config   Config
+	servers  map[string]*instance
+	ctx      context.Context
+	cancel   context.CancelFunc
+	jobs     sync.WaitGroup
 }
 
 type instance struct {
+	packID, packDir                    string
 	config                             Server
 	host                               *Host
 	mu                                 sync.Mutex
@@ -80,6 +84,9 @@ type instance struct {
 }
 
 func New(config Config) (*Host, error) {
+	if config.PackRoot != "" && !filepath.IsAbs(config.PackRoot) {
+		return nil, errors.New("packRoot must be absolute")
+	}
 	if len(config.Servers) == 0 {
 		return nil, errors.New("no game servers configured")
 	}
@@ -189,7 +196,7 @@ func (h *Host) Apply(r Request) (Status, error) {
 	s.mu.Unlock()
 	// Reading devices and filesystems must not hold up lifecycle operations.
 	if info && err == nil {
-		result.Specs = s.specs.get(s.config, "", limits)
+		result.Specs = s.specs.get(s.config, h.config.PackRoot, limits)
 	}
 	return result, err
 }
@@ -203,6 +210,27 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		return Status{}, err
 	}
 	list, scanErr := worlds(s.config.WorldDir)
+	var atlas *Dimensions
+	var packProblem error
+	// A new assignment invalidates open confirmations, including world size.
+	if !s.pending {
+		id, dir, err := assignedPack(h.config.PackRoot, s.config.ID)
+		packProblem = err
+		if err != nil && r.Action != "host.stop" && r.Action != "host.read" {
+			return Status{}, err
+		}
+		if err == nil && id != s.packID {
+			s.packID, s.packDir, s.revision = id, dir, rand.Text()
+		}
+	}
+	if gameMode(s.config.ID) == "adventure" && s.packDir != "" && packProblem == nil {
+		w, height, err := worldgen.AtlasSize(s.packDir)
+		if err == nil {
+			atlas = &Dimensions{w, height}
+		} else {
+			packProblem = err
+		}
+	}
 	if scanErr != nil {
 		// An unavailable directory must never prevent access to the
 		// supervisor's state or a request to stop an existing process.
@@ -224,10 +252,15 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		health = nil
 	}
 	result := Status{Health: health, Revision: s.revision, State: s.state, Selected: s.selected, Worlds: list, Problem: s.problem}
+	result.Atlas = atlas
 	startup := s.startup()
 	result.Stage, result.StagePercent, result.StageDetail = startup.stage, startup.percent, startup.detail
 	if scanErr != nil {
 		result.Problem = "The world directory is unavailable."
+	} else if packProblem != nil {
+		if result.Problem == "" {
+			result.Problem = packProblem.Error()
+		}
 	}
 	return result, nil
 }
