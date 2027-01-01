@@ -62,6 +62,7 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
+		var write bool
 		switch action {
 		case "game.read", "inventory.read":
 		case "game.control", "inventory.edit", "message.send":
@@ -72,13 +73,15 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 					return
 				}
 			}
-			// Record the actor and outcome only. Never log item data or chat.
-			defer auth.audit(c, id, action)
+			write = true
 		default:
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
-		ch.submit(c, &serverCommand{ID: rand.Text(), Action: action, Payload: payload})
+		result := ch.submit(c, &serverCommand{ID: rand.Text(), Action: action, Payload: payload})
+		if write {
+			auth.auditResult(c, id, action, result)
+		}
 	})
 
 	worker := r.Group("/official/command", privateHeaders, officialAuthHandler, func(c *gin.Context) {
@@ -132,13 +135,13 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 	})
 }
 
-func (ch *serverCommands) submit(c *gin.Context, cmd *serverCommand) {
+func (ch *serverCommands) submit(c *gin.Context, cmd *serverCommand) string {
 	reply := make(chan commandReply, 1)
 	ch.mu.Lock()
 	if len(ch.pending) >= 8 {
 		ch.mu.Unlock()
 		c.JSON(http.StatusConflict, gin.H{"error": "This server is busy. Try again in a moment."})
-		return
+		return "failed"
 	}
 	ch.pending[cmd.ID] = reply
 	ch.mu.Unlock()
@@ -148,27 +151,38 @@ func (ch *serverCommands) submit(c *gin.Context, cmd *serverCommand) {
 		ch.mu.Unlock()
 	}()
 
+	// A waiting worker and an already canceled request would otherwise
+	// both be selectable.
+	ctx := c.Request.Context()
+	if ctx.Err() != nil {
+		c.Status(499)
+		return "failed"
+	}
 	cmd.Expires = time.Now().Add(5 * time.Second).UnixMilli()
 	select {
-	case <-c.Request.Context().Done():
+	case <-ctx.Done():
 		c.Status(499)
-		return
+		return "failed"
 	case <-time.After(2 * time.Second):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Server controls are offline."})
-		return
+		return "failed"
 	case ch.inbox <- cmd:
 	}
 
+	// Once the worker takes the command it may apply the write even if
+	// the browser disconnects or we never receive the reply.
 	select {
-	case <-c.Request.Context().Done():
+	case <-ctx.Done():
 		c.Status(499)
 	case <-time.After(7 * time.Second):
 		c.JSON(http.StatusGatewayTimeout, gin.H{"error": "No confirmation. Check the server state before trying again."})
 	case result := <-reply:
 		if result.Error != "" {
 			c.JSON(http.StatusConflict, gin.H{"error": result.Error})
-		} else {
-			c.Data(http.StatusOK, "application/json", result.Data)
+			return "failed"
 		}
+		c.Data(http.StatusOK, "application/json", result.Data)
+		return "accepted"
 	}
+	return "unconfirmed"
 }

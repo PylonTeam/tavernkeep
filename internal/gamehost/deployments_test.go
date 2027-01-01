@@ -18,6 +18,7 @@ import (
 	"strings"
 	"testing"
 
+	"resin/tavernkeep/internal/packs"
 	"resin/tavernkeep/internal/worldgen"
 )
 
@@ -399,6 +400,49 @@ func TestOldPacksAreRemoved(t *testing.T) {
 	}
 	if len(entries) != 2*len(want) {
 		t.Fatalf("expected %d packs with a manifest, got %d entries", len(want), len(entries))
+	}
+}
+
+func TestDeploymentHistoryChanges(t *testing.T) {
+	dir := t.TempDir()
+	save := func(m packs.Manifest) string {
+		t.Helper()
+		if err := os.MkdirAll(releaseDir(dir, m.ID), 0700); err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(releaseDir(dir, m.ID)+".json", data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return m.ID
+	}
+	first := packs.Mod{Name: "Tool", Version: "1.0", Hash: "a"}
+	updated := packs.Mod{Name: "Tool", Version: "2.0", Hash: "b"}
+	const config = "Tool_Options.json"
+	empty := save(packs.Manifest{ID: strings.Repeat("a", 64)})
+	added := save(packs.Manifest{ID: strings.Repeat("b", 64), Disabled: []packs.Mod{first}})
+	changed := save(packs.Manifest{ID: strings.Repeat("c", 64), Disabled: []packs.Mod{updated}})
+	configured := save(packs.Manifest{ID: strings.Repeat("d", 64), Disabled: []packs.Mod{updated},
+		Configs: []string{config}, ConfigHashes: map[string]string{config: "new"}})
+	legacy := save(packs.Manifest{ID: strings.Repeat("e", 64), Disabled: []packs.Mod{updated}, Configs: []string{config}})
+	enabled := save(packs.Manifest{ID: strings.Repeat("f", 64), Mods: []packs.Mod{first}})
+	for _, tc := range []struct {
+		from, to, want string
+	}{
+		{empty, added, "Tool 1.0 off"},
+		{added, changed, "Tool 2.0 off"},
+		{changed, configured, config},
+		{legacy, configured, ""},
+		{enabled, empty, "Tool off"},
+		{enabled, changed, "Tool 2.0 off"},
+	} {
+		got, err := changes(dir, tc.from, tc.to)
+		if err != nil || strings.Join(got, ",") != tc.want {
+			t.Errorf("got %v, %v, want %q", got, err, tc.want)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -9,8 +10,52 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/gin-gonic/gin"
 )
+
+func TestCommandConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		dispatch, cancel bool
+		status           int
+		result           string
+	}{
+		{"cancel before dispatch", false, true, 499, "failed"},
+		{"timeout before dispatch", false, false, 503, "failed"},
+		{"cancel after dispatch", true, true, 499, "unconfirmed"},
+		{"timeout after dispatch", true, false, 504, "unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequestWithContext(ctx, "POST", "/admin/command", nil)
+				ch := serverCommands{inbox: make(chan *serverCommand), pending: make(map[string]chan commandReply)}
+				if tc.dispatch {
+					go func() {
+						<-ch.inbox
+						if tc.cancel {
+							cancel()
+						}
+					}()
+				} else if tc.cancel {
+					// The sender could hand off immediately, even though
+					// the browser has already gone away.
+					ch.inbox = make(chan *serverCommand, 1)
+					cancel()
+				}
+				got := ch.submit(c, &serverCommand{ID: "one"})
+				if got != tc.result || c.Writer.Status() != tc.status || len(ch.pending) != 0 || len(ch.inbox) != 0 {
+					t.Fatalf("got %s, HTTP %d, pending %d", got, c.Writer.Status(), len(ch.pending))
+				}
+			})
+		})
+	}
+}
 
 func TestServerCommandBridge(t *testing.T) {
 	f := newServerLogFixture(t)
@@ -100,8 +145,26 @@ func TestServerCommandBridge(t *testing.T) {
 		t.Fatal("missing error")
 	}
 
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	params := url.Values{"id": {"adventure-1"}, "action": {"inventory.edit"}, "payload": {slot}}
+	req := httptest.NewRequestWithContext(ctx, "POST", apiOrigin+"/admin/command", strings.NewReader(params.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	canceled := make(chan *httptest.ResponseRecorder, 1)
+	go func() { canceled <- f.send(req, f.admin, webOrigin) }()
+	id = poll("inventory.edit", slot, publicGameHost)
+	cancel()
+	check(<-canceled, 499)
+	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+id+`","data":{}}`), 409)
+
 	// No worker: discard, and never apply the write when a new one connects.
 	check(send("adventure-1", "message.send", "{}", webOrigin, f.admin), 503)
+	var events string
+	err := f.db.QueryRow(`SELECT group_concat(action || '=' || result, ',' ORDER BY id)
+		FROM admin_events WHERE actor=? AND target='adventure-1'`, webAdminID).Scan(&events)
+	if err != nil || events != "game.control=accepted,inventory.edit=accepted,inventory.edit=unconfirmed,message.send=failed" {
+		t.Fatal("unexpected command history", events, err)
+	}
 	// Let the worker complete its poll. A short request deadline can
 	// cancel the official key lookup before the worker reaches the inbox.
 	empty := worker("", "7777", testLogKey, publicGameHost, "")

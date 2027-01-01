@@ -195,11 +195,11 @@ func (b *modBuilds) start(c *gin.Context) {
 	b.jobs[job.Mode] = job
 	b.mu.Unlock()
 	c.JSON(202, job)
-	b.auth.audit(c, job.Mode+"/"+job.Mod, "build.request")
-	go b.run(actor, revision, job)
+	eventID := b.auth.audit(c, job.Mode+"/"+job.Mod, "build.request")
+	go b.run(actor, revision, job, eventID)
 }
 
-func (b *modBuilds) run(actor, revision string, job buildStatus) {
+func (b *modBuilds) run(actor, revision string, job buildStatus, eventID int64) {
 	ctx, cancel := context.WithTimeout(b.ctx, 35*time.Minute)
 	defer cancel()
 	setStatus := func(status string) {
@@ -219,15 +219,22 @@ func (b *modBuilds) run(actor, revision string, job buildStatus) {
 		setStatus("deploying")
 		return b.deploy(ctx, actor, revision, job, data)
 	})
+	status := "deployed"
 	if err != nil {
+		status = "failed"
 		job.Error = err.Error()
 		if ctx.Err() != nil {
 			job.Error = "Build timed out or was interrupted. Refresh mods before retrying."
 		}
-		setStatus("failed")
-	} else {
-		setStatus("deployed")
 	}
+	// Persist only the outcome before exposing it to pollers. The build
+	// context may have timed out and error details are private to deployers.
+	if eventID != 0 {
+		if _, err := b.auth.db.Exec("UPDATE admin_events SET result=? WHERE id=?", status, eventID); err != nil {
+			log.Printf("save build outcome: %v", err)
+		}
+	}
+	setStatus(status)
 	log.Printf("actor=%s mode=%s mod=%s commit=%s run=%d build=%s", actor, job.Mode, job.Mod, job.Commit, job.RunID, job.Status)
 }
 

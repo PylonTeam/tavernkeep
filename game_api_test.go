@@ -67,7 +67,16 @@ func TestGamePurchasesAndRewards(t *testing.T) {
 	call("/inventory/v1", "", 200, `"name":"crown"`)
 	call("/equip/v1", item, 204, "")
 	call("/profile/v1?id=42", "", 200, `"equipment":{"hat":"crown"}`)
+	arenasTestExec(t, conn, `INSERT INTO item(prototype,name,owner)
+		VALUES ('hat','cap','43'), ('badge','star','42')`)
+	for _, name := range []string{"cap", "star", "unknown", ""} {
+		call("/equip/v1", `{"prototype":"hat","name":"`+name+`"}`, 404, ErrItemNotOwned.Error())
+		call("/profile/v1?id=42", "", 200, `"equipment":{"hat":"crown"}`)
+	}
 	call("/equip/v1", `{"prototype":"hat","name":null}`, 204, "")
+	call("/profile/v1?id=42", "", 200, `"equipment":{}`)
+	call("/equip/v1", item, 204, "")
+	call("/equip/v1", `{"prototype":"hat"}`, 204, "")
 	call("/profile/v1?id=42", "", 200, `"equipment":{}`)
 	call("/profile/v1?id=42", "", 200, `"gems":3`)
 }

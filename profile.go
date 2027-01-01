@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -82,6 +83,8 @@ func getProfileHandler(c *gin.Context) {
 	c.JSON(http.StatusOK, profile)
 }
 
+var ErrItemNotOwned = errors.New("item not owned")
+
 func equipItemHandler(c *gin.Context) {
 	id, ok := steamPlayer(c)
 	if !ok {
@@ -106,6 +109,19 @@ func equipItemHandler(c *gin.Context) {
 	}
 	defer tx.Rollback()
 
+	// A null name clears the slot. For a named item, verify ownership
+	// before clearing any other item of this prototype.
+	if body.Name != nil {
+		var count int
+		if err := tx.Stmt(queryInventoryItemCountStmt).QueryRow(body.Prototype, *body.Name, id).Scan(&count); err != nil {
+			abortDatabase(c, err)
+			return
+		}
+		if count == 0 {
+			abortStatusError(c, http.StatusNotFound, ErrItemNotOwned)
+			return
+		}
+	}
 	_, err = tx.Stmt(execEquipStmt).Exec(body.Name, body.Prototype, id)
 	if err != nil {
 		abortDatabase(c, err)

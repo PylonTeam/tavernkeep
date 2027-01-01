@@ -13,6 +13,10 @@ Unsupported versions such as `v3` and suffixes such as `v1extra` return
 Game API database failures return 500 with `{"errorText":"database issue"}`.
 Gin retains the underlying error for server-side reporting.
 
+`POST /profile/equip/v1` equips an owned `name` for the given `prototype`.
+An unknown or unowned item returns 404 and leaves the slot unchanged.
+A null or omitted `name` clears the slot. Both successful operations return 204.
+
 `GET /accolades/v1?owners=all` returns every owner as a SteamID string,
 grouped by accolade and sorted lexicographically within each array.
 For example, `{"gold":["17","42"],"silver":["42"]}` lists two gold holders.
@@ -86,6 +90,8 @@ the same port and key. No new game listener is needed. A missing worker
 times out after two seconds. A received command expires after five seconds
 from submission. Keep both host clocks synchronized. Writes log the admin
 SteamID, server ID, action and HTTP status without the command body.
+History records a timeout or cancellation as `failed` before dispatch
+and `unconfirmed` once the worker has received the command.
 
 ### Linux host controls (admins only)
 
@@ -206,6 +212,8 @@ For `config`, send `name` with the exact config filename. This operator-only
 read returns the current deployment plus `config: {name, raw}`. Preserve the
 JSON text and upload edits as a file with `stage` and the reviewed revision.
 `apply` makes the draft the package for every server of the mode.
+Its history entry lists changed config filenames and mod versions,
+including additions and updates to disabled mods marked `off`.
 `discard` clears the draft. The response has the GET shape. Stale revisions
 return 409. Never automatically retry a write. No action restarts a game.
 See the [deployment guide](deploy/deployments.md) for privileges and limits.
@@ -228,7 +236,9 @@ or `null`. It includes `id`, `mode`, `mod`, `branch`, `commit`, `status` (queued
 building, deploying, deployed or failed) and optional `runId` and `error`. A successful
 job applies one validated .tmod to the gamemode and never restarts a server. Reload
 deployments on completion, failure or if the job disappears. Jobs are held in memory until the
-next request for the mode or an API restart.
+next request for the mode or an API restart. Deployment history retains
+the `build.request` outcome. It changes from `accepted` to `deployed` or
+`failed` on completion, without storing workflow errors.
 
 ### Retrying match reports
 

@@ -38,17 +38,25 @@ func deploymentMode(c *gin.Context) string {
 
 // Keep actor and result, never commands, chat, inventory contents or raw files.
 // Deployment actions are persisted atomically with the release on the host.
-func (a *webAuth) audit(c *gin.Context, id, action string) {
+func (a *webAuth) audit(c *gin.Context, id, action string) int64 {
 	result := "accepted"
 	code := c.Writer.Status()
 	if code < 200 || code >= 300 {
 		result = "failed"
 	}
+	return a.auditResult(c, id, action, result)
+}
+
+func (a *webAuth) auditResult(c *gin.Context, id, action, result string) int64 {
 	actor := c.GetString("webAdmin")
-	log.Printf("admin=%s server=%s action=%s status=%d", actor, id, action, code)
-	if _, err := a.db.Exec("INSERT INTO admin_events(at,actor,action,target,result) VALUES(?,?,?,?,?)", time.Now().UnixMilli(), actor, action, id, result); err != nil {
+	log.Printf("admin=%s server=%s action=%s status=%d result=%s", actor, id, action, c.Writer.Status(), result)
+	var eventID int64
+	err := a.db.QueryRow("INSERT INTO admin_events(at,actor,action,target,result) VALUES(?,?,?,?,?) RETURNING id",
+		time.Now().UnixMilli(), actor, action, id, result).Scan(&eventID)
+	if err != nil {
 		log.Printf("save admin event: %v", err)
 	}
+	return eventID
 }
 
 func (a *webAuth) history(ctx context.Context, view *gamehost.Deployment) error {

@@ -280,7 +280,8 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 	return view, nil
 }
 
-// Name what a pack changes: mods with their new version, then config files.
+// Include updates to disabled mods without losing the shorter "Tool off"
+// label for a simple toggle. Config contents never belong in the history.
 func changes(dir, from, to string) ([]string, error) {
 	old, err := manifest(dir, from)
 	if err != nil {
@@ -290,19 +291,33 @@ func changes(dir, from, to string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	sameMod := func(mods []packs.Mod, mod packs.Mod) bool {
+		return slices.ContainsFunc(mods, func(m packs.Mod) bool { return m.Name == mod.Name && m.Hash == mod.Hash })
+	}
 	var list []string
 	for _, m := range next.Mods {
-		if !slices.ContainsFunc(old.Mods, func(o packs.Mod) bool { return o.Name == m.Name && o.Hash == m.Hash }) {
+		if !sameMod(old.Mods, m) {
 			list = append(list, m.Name+" "+m.Version)
 		}
 	}
+	for _, m := range next.Disabled {
+		if sameMod(old.Mods, m) {
+			list = append(list, m.Name+" off")
+		} else if !sameMod(old.Disabled, m) {
+			list = append(list, m.Name+" "+m.Version+" off")
+		}
+	}
+	// Legacy manifests can omit disabled mods entirely.
 	for _, m := range old.Mods {
-		if !slices.ContainsFunc(next.Mods, func(n packs.Mod) bool { return n.Name == m.Name }) {
+		named := func(n packs.Mod) bool { return n.Name == m.Name }
+		if !slices.ContainsFunc(next.Mods, named) && !slices.ContainsFunc(next.Disabled, named) {
 			list = append(list, m.Name+" off")
 		}
 	}
 	for _, name := range next.Configs {
-		if hash := old.ConfigHashes[name]; len(old.ConfigHashes) > 0 && hash != next.ConfigHashes[name] {
+		// Older manifests list config names without hashes.
+		before, after := old.ConfigHashes[name], next.ConfigHashes[name]
+		if !slices.Contains(old.Configs, name) || before != "" && after != "" && before != after {
 			list = append(list, name)
 		}
 	}

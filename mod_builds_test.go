@@ -21,6 +21,7 @@ var buildCommit = strings.Repeat("b", 40)
 
 type fakeBuilder struct {
 	started, release, finished chan struct{}
+	fail                       bool
 }
 
 func (b fakeBuilder) Branches(context.Context, string) ([]string, error) {
@@ -37,6 +38,9 @@ func (b fakeBuilder) Build(ctx context.Context, id, mod, branch, commit string, 
 	case <-b.release:
 	case <-ctx.Done():
 		return ctx.Err()
+	}
+	if b.fail {
+		return errors.New("private workflow error")
 	}
 	return stage(strings.NewReader("tmod-bytes"))
 }
@@ -107,7 +111,7 @@ func TestDeployBuiltMod(t *testing.T) {
 }
 
 func TestModBuildLifecycle(t *testing.T) {
-	for _, scenario := range []string{"default", "override", "permission revoked", "unconfigured", "draft exists", "apply fails"} {
+	for _, scenario := range []string{"default", "override", "permission revoked", "unconfigured", "draft exists", "apply fails", "build fails"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newWebAuthFixture(t)
 			host := &buildHost{staged: make(chan string, 2)}
@@ -117,7 +121,7 @@ func TestModBuildLifecycle(t *testing.T) {
 			if scenario == "apply fails" {
 				host.applyError = errors.New("Wait for the servers.")
 			}
-			builder := fakeBuilder{make(chan struct{}), make(chan struct{}), make(chan struct{})}
+			builder := fakeBuilder{started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{}), fail: scenario == "build fails"}
 			var service modBuilder = builder
 			if scenario == "unconfigured" {
 				service = nil
@@ -215,6 +219,22 @@ func TestModBuildLifecycle(t *testing.T) {
 			if get().Status != "building" {
 				t.Fatal("no build progress")
 			}
+			checkHistory := func(want string) {
+				t.Helper()
+				if err := f.db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				f.open(t)
+				var view gamehost.Deployment
+				if err := f.auth.history(t.Context(), &view); err != nil || len(view.History) != 1 {
+					t.Fatal("build history after restart", view.History, err)
+				}
+				ev := view.History[0]
+				if ev.Actor != webAdminID || ev.Action != "build.request" || ev.Result != want ||
+					len(ev.Targets) != 1 || ev.Targets[0] != "adventure/PvPAdventure" {
+					t.Fatalf("unexpected build event: %+v", ev)
+				}
+			}
 			if scenario == "permission revoked" {
 				if err := os.WriteFile(allow, nil, 0600); err != nil {
 					t.Fatal(err)
@@ -228,21 +248,34 @@ func TestModBuildLifecycle(t *testing.T) {
 				case <-time.After(3 * time.Second):
 					t.Fatal("build did not exit after revocation")
 				}
-				return
+				if err := os.WriteFile(allow, []byte(webAdminID), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				close(builder.release)
 			}
-			close(builder.release)
 			for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
 				next := get()
 				if next.Status == "deployed" {
 					break
 				}
-				if scenario == "apply fails" && next.Status == "failed" {
-					if len(host.staged) != 1 || next.Error != "PvPAdventure is built and staged, but not deployed yet. Wait for the servers." {
+				if next.Status == "failed" {
+					switch scenario {
+					case "apply fails":
+						if len(host.staged) != 1 || next.Error != "PvPAdventure is built and staged, but not deployed yet. Wait for the servers." {
+							t.Fatal(next)
+						}
+					case "build fails", "permission revoked":
+						if len(host.staged) != 0 {
+							t.Fatal("staged a failed build")
+						}
+					default:
 						t.Fatal(next)
 					}
+					checkHistory("failed")
 					return
 				}
-				if next.Status == "failed" || time.Now().After(deadline) {
+				if time.Now().After(deadline) {
 					t.Fatal(next)
 				}
 			}
@@ -252,6 +285,7 @@ func TestModBuildLifecycle(t *testing.T) {
 			if r := f.request("GET", branches, admin, webOrigin); !strings.Contains(r.Body.String(), `"live":"`+buildCommit+`"`) {
 				t.Fatal("deployed commit is unknown", r.Body.String())
 			}
+			checkHistory("deployed")
 		})
 	}
 }
