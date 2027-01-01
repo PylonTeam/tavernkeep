@@ -63,6 +63,32 @@ servers stopped.
   content. JSON checks cannot guarantee a mod accepts every value.
 - Changes wait in a shared draft until someone chooses **Apply** or
   **Discard**.
+- Select a mod to build it from GitHub, or choose a new one in **Add mod**.
+  Pick a branch and one of its latest 100 commits, then **Build & deploy**.
+  Tavernkeep builds that commit with the latest dependencies through the
+  PylonTeam/PylonDev workflow on main, verifies the returned archive, then
+  stages and applies it. Servers use it on their next start.
+  A build needs an empty draft, so it never releases other pending changes.
+  If the pack changes during the build, refresh and start a new one.
+
+### Optional GitHub setup
+
+Install PylonDev's `.github/workflows/build-server-mod.yml` on its protected
+main branch and configure its `PYLON_MODS_READ_TOKEN` Actions secret for
+read-only access to the catalogued source repos. See PylonDev's
+`Tools/ServerBuild.md` and PylonInfrastructure's `docs/mod-builds.md`.
+Set `TAVERNKEEP_BUILD_TML_VERSION` to the server's release tag (for example
+`v2026.10.3.1`). Under Tavernkeep's private `secret` mount, provision
+`mod_sources.token` with Contents read on the mod repositories and
+`mod_actions.token` with Actions read/write on PylonDev only. Restart the
+API after rotating these credentials. Missing settings disable GitHub builds
+without affecting the manual controls. Any selected branch can execute code
+on the build runner and, once assigned, on game servers. Restrict operators
+and review source changes before selecting them.
+
+Build progress is held in memory for up to one running job per mode. Closing
+the dialog leaves the job running. Restarting Tavernkeep interrupts tracking.
+Check the draft and GitHub Actions before retrying an interrupted operation.
 
 ## Import and operate
 
@@ -122,6 +148,6 @@ python deploy/deploy.py --ssh games deploy adventure
   Each deployment action keeps the last three deployed packages, the draft
   and any package a server still has installed, and removes the rest.
   Links in an instance's `save/.pylon-backups/` can then point to a removed
-  package. To go back, stage the known-good files
+  package. To go back, build the older commit or stage the known-good files
   and deploy them. The rollback takes effect on each server's next start. World and character files
   are separate.

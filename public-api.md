@@ -192,6 +192,26 @@ JSON text and upload edits as a file with `stage` and the reviewed revision.
 return 409. Never automatically retry a write. No action restarts a game.
 See the [deployment guide](deploy/deployments.md) for privileges and limits.
 
+### GitHub mod builds
+
+These endpoints require both allowlists. `GET /admin/mod-builds/branches?mod=PvPAdventure`
+returns `{mod, branch, branches, live}` with the preferred branch or an empty string
+when the preferred branch no longer exists. Require an explicit selection then.
+Pass the mod's current `hash` to get the commit it was built from in `live`. It is
+empty for uploads. `GET /admin/mod-builds/commits?mod=PvPAdventure&branch=main` lists
+the latest 100 commits as `{sha, message, author, avatar, date, tags}`.
+Send a URL-encoded `POST /admin/mod-builds` with `mode`, `revision`, `mod`, `commit`
+(a full ID from that list) and optional `branch` to build and deploy a single mod.
+HTTP 202 acknowledges the job. HTTP 409 means a stale revision, a pending draft or
+an existing build. A missing builder returns 503.
+
+Poll `GET /admin/mod-builds?mode=adventure` every few seconds for the latest job
+or `null`. It includes `id`, `mode`, `mod`, `branch`, `commit`, `status` (queued,
+building, deploying, deployed or failed) and optional `runId` and `error`. A successful
+job applies one validated .tmod to the gamemode and never restarts a server. Reload
+deployments on completion, failure or if the job disappears. Jobs are held in memory until the
+next request for the mode or an API restart.
+
 ### Browser map replays (admins only)
 
 An official server running updated Pylon and PylonMatch with `-live` sends

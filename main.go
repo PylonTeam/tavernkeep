@@ -258,6 +258,7 @@ func main() {
 	servers := newServerBrowser(os.Getenv("TAVERNKEEP_TML_NET_VERSION"), steamAvatars)
 	const deployers = "./secret/deploy_steam_ids.txt"
 	registerDeployments(r, web, host, servers, deployers)
+	registerModBuilds(ctx, r, web, host, deployers, configuredBuilder())
 	servers.population, err = newPopulationHistory(db)
 	if err != nil {
 		log.Fatalf("initialize population history: %v", err)

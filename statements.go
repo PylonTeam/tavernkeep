@@ -29,6 +29,12 @@ CREATE TABLE IF NOT EXISTS admin_events (
     result TEXT NOT NULL
 );
 
+-- The tModLoader hash of each mod built from GitHub.
+CREATE TABLE IF NOT EXISTS mod_builds (
+    hash TEXT PRIMARY KEY NOT NULL,
+    commit_id TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS profile (
     id TEXT NOT NULL,
     gems INTEGER NOT NULL DEFAULT 0,
