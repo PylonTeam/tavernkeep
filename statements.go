@@ -15,6 +15,11 @@ CREATE TABLE IF NOT EXISTS web_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_web_sessions_expiry ON web_sessions(expires_at);
 
+CREATE TABLE IF NOT EXISTS adventure_numbers (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    last_reserved INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS admin_events (
     id INTEGER PRIMARY KEY,
     at INTEGER NOT NULL,

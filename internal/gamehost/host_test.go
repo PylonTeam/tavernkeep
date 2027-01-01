@@ -65,14 +65,14 @@ func fixture(t *testing.T) (*Host, Server) {
 	}
 	port := l.Addr().(*net.TCPAddr).Port
 	l.Close()
-	s := Server{ID: "test-1", Port: port, WorldDir: dir, InitialWorld: "First.wld",
+	s := Server{ID: "test-1", Port: port, WorldDir: dir, InitialWorld: "First.wld", AllowGeneration: true,
 		Launch: worldgen.Host{Executable: filepath.Join(dir, "fixture"), Dir: dir}}
 	for _, name := range []string{"First.wld", "First.twld", "First.wld.bak", "Second world.wld", "hidden.txt"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("original"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h, err := New(Config{Servers: []Server{s}})
+	h, err := New(Config{Generator: &s.Launch, Servers: []Server{s}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func TestLifecycle(t *testing.T) {
 	if running.State != "running" {
 		t.Fatal(running)
 	}
-	for _, action := range []string{"start", "select", "shell"} {
+	for _, action := range []string{"start", "select", "generate", "shell"} {
 		if _, err := h.Apply(s.request(action, running)); err == nil {
 			t.Fatalf("unexpected %s", action)
 		}
@@ -162,6 +162,88 @@ func TestLifecycle(t *testing.T) {
 	restored := waitFor(t, h2, s, "stopped")
 	if restored.Selected != st.Selected || restored.Revision == st.Revision {
 		t.Fatal("bad restore", restored)
+	}
+}
+
+func TestGenerationAndRollback(t *testing.T) {
+	h, s := fixture(t)
+	st := waitFor(t, h, s, "stopped")
+	opts := &worldgen.Options{Name: "Third", Size: "medium", Difficulty: "expert", Evil: "random"}
+	r := s.request("generate", st)
+	r.Options = opts
+	bad := *opts
+	bad.Name = "../unsafe"
+	r.Options = &bad
+	if _, err := h.Apply(r); err == nil {
+		t.Fatal("accepted unsafe name")
+	}
+	bad.Name = "First"
+	if _, err := h.Apply(r); err == nil {
+		t.Fatal("accepted the name of an existing world")
+	}
+	r.Options = opts
+	ready := make(chan struct{})
+	progress := make(chan struct{})
+	h.generate = func(ctx context.Context, dir string, o worldgen.Options, _ worldgen.Host, _ string, report func(worldgen.Progress)) error {
+		report(worldgen.Progress{Overall: 36.2, Current: 77, Message: "Generating large caves", Evil: o.Evil})
+		close(progress)
+		select {
+		case <-ready:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		for _, ext := range []string{".wld", ".twld"} {
+			if err := os.WriteFile(filepath.Join(dir, o.Name+ext), []byte("new"), 0600); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	busy := require(t, h, r)
+	if busy.State != "generating" || busy.Generation == nil || busy.Generation.Evil != opts.Evil {
+		t.Fatal(busy)
+	}
+	select {
+	case <-progress:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no progress")
+	}
+	now := require(t, h, s.request("read", Status{}))
+	if now.Revision != busy.Revision || now.Generation == nil || now.Generation.Overall != 36.2 || now.Generation.Current != 77 || busy.Generation.Message != "" {
+		t.Fatalf("bad progress snapshot: %+v", now)
+	}
+	if _, err := h.Apply(s.request("start", busy)); err == nil {
+		t.Fatal("started during world generation")
+	}
+	close(ready)
+	next := waitFor(t, h, s, "stopped")
+	if len(next.Worlds) != 3 || next.Selected == st.Selected || next.Problem != "" || next.Generation != nil {
+		t.Fatal(next)
+	}
+	for _, ext := range []string{".wld", ".twld"} {
+		b, _ := os.ReadFile(filepath.Join(s.WorldDir, "First"+ext))
+		if string(b) != "original" {
+			t.Fatal("lost original", ext)
+		}
+		if b, _ := os.ReadFile(filepath.Join(s.WorldDir, "Third"+ext)); string(b) != "new" {
+			t.Fatal("world not saved under its own name", ext)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.WorldDir, ".creating-*")); len(left) != 0 {
+		t.Fatal("kept temporary files", left)
+	}
+	back := s.request("select", next)
+	back.World = st.Selected
+	restored := require(t, h, back)
+	h.generate = func(context.Context, string, worldgen.Options, worldgen.Host, string, func(worldgen.Progress)) error {
+		return errors.New("test generation failure")
+	}
+	opts.Name = "Fourth"
+	r.Revision = restored.Revision
+	require(t, h, r)
+	failed := waitFor(t, h, s, "stopped")
+	if failed.Selected != st.Selected || failed.Problem == "" || len(failed.Worlds) != 3 || failed.Generation != nil {
+		t.Fatal(failed)
 	}
 }
 
@@ -286,13 +368,16 @@ func TestForeignListenerAndSymlinks(t *testing.T) {
 
 func TestUnavailableWorldDirectory(t *testing.T) {
 	h, s := fixture(t)
+	if _, err := New(Config{Generator: &worldgen.Host{Executable: "dotnet"}, Servers: []Server{s}}); err == nil {
+		t.Fatal("configured relative executable")
+	}
 	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
 	// A regular file where the generated directory should be prevents scans.
 	if err := os.WriteFile(filepath.Join(s.WorldDir, generated), []byte("block"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	broken := waitFor(t, h, s, "running")
-	if broken.Problem == "" || broken.Worlds == nil {
+	if broken.Problem == "" || broken.CanGenerate || broken.Worlds == nil {
 		t.Fatal(broken)
 	}
 	if _, err := h.Apply(s.request("restart", broken)); err == nil {

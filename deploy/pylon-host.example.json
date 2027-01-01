@@ -1,11 +1,17 @@
 {
   "packRoot": "/pylon/gamemodes",
+  "generator": {
+    "executable": "/usr/bin/dotnet",
+    "dir": "/pylon/generator",
+    "args": ["/pylon/generator/tModLoader.dll"]
+  },
   "servers": [
     {
       "id": "adventure-1",
       "port": 7777,
       "worldDir": "/pylon/servers/adventure-1/save/Worlds",
       "autoStart": false,
+      "allowGeneration": true,
       "launch": {
         "executable": "/usr/bin/env",
         "dir": "/pylon/servers/adventure-1/server",

@@ -26,6 +26,17 @@ servers stopped.
   runner links each `.tmod` to an immutable release. Keep its target owned
   by the controller. Protect runtime definitions, keys and controller data.
   No startup script should recopy old configs over these files.
+- Keep the dedicated generator separate. Managed Adventure requires Linux
+  bubblewrap at `/usr/bin/bwrap`, permitted unprivileged user namespaces,
+  a matching tML runtime in `generator.dir` with a `tModLoader-Logs` directory,
+  and a complete Adventure package with AtlasGen enabled and
+  `AtlasGen_WorldConfig.json`. The host verifies the full assignment, then
+  copies only AtlasGen and its config into the temporary save. The game
+  installs the full assigned package at startup. Keep the gameplay mods
+  enabled in the release. Only the generator runtime and system libraries
+  should be in the read-only mounts. Generation uses private networking,
+  a disposable save and no official key. Check these settings on a test
+  Linux host before enabling Adventure generation.
 - Use the existing `TAVERNKEEP_HOST_SOCKET` and configure the API reverse
   proxy to permit 129 MiB only at `/admin/deployments` and an upstream
   timeout of 180 seconds (see `nginx.conf`). Keep all uploads off public

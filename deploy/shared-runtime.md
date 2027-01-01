@@ -3,7 +3,7 @@
 Each game can use a specific tModLoader version. systemd mounts that build
 read-only at `/pylon/servers/<id>/server/` for that game alone. This is a
 real directory. Over SSH you see the underlying directory, which may be
-empty.
+empty. The generator keeps its own installation.
 
 | File or directory | Stored on the host |
 |---|---|

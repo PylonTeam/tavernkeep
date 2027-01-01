@@ -101,3 +101,37 @@ func TestDeploymentAccess(t *testing.T) {
 		t.Fatal("revoked session uploaded files")
 	}
 }
+
+func TestAdventureNumbers(t *testing.T) {
+	f := newWebAuthFixture(t)
+	ctx := context.Background()
+	if name, err := adventureName(ctx, f.db, 205, false); err != nil || name != "Adventure_205" {
+		t.Fatal(name, err)
+	}
+	results := make(chan string, 8)
+	for range 8 {
+		go func() {
+			name, err := adventureName(ctx, f.db, 205, true)
+			if err != nil {
+				t.Error(err)
+			}
+			results <- name
+		}()
+	}
+	seen := map[string]bool{}
+	for range 8 {
+		seen[<-results] = true
+	}
+	for i := 205; i < 213; i++ {
+		if !seen[fmt.Sprintf("Adventure_%d", i)] {
+			t.Fatal(seen)
+		}
+	}
+	if err := f.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.open(t)
+	if name, err := adventureName(ctx, f.db, 0, false); err != nil || name != "Adventure_213" {
+		t.Fatal(name, err)
+	}
+}

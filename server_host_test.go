@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"resin/tavernkeep/internal/gamehost"
+	"resin/tavernkeep/internal/worldgen"
 )
 
 type testHost struct {
@@ -26,7 +27,7 @@ func (h *testHost) Send(_ context.Context, req gamehost.Request) (gamehost.Statu
 	}
 	cpu, memory := 121.5, uint64(4294967296)
 	health := &gamehost.Health{CPUPercent: &cpu, MemoryBytes: &memory, MemoryTotalBytes: 64 << 30}
-	return gamehost.Status{Revision: "r", State: "stopped", Health: health, Worlds: []gamehost.World{}}, h.err
+	return gamehost.Status{Revision: "r", State: "stopped", CanGenerate: true, Health: health, Worlds: []gamehost.World{}}, h.err
 }
 
 func hostForm(server, action, payload string) *http.Request {
@@ -60,7 +61,7 @@ func TestAdminHost(t *testing.T) {
 	for _, x := range []struct{ id, action, payload string }{
 		{"unknown", "host.read", "{}"}, {id, "host.console", "{}"}, {id, "host.read", `{"port":1234}`},
 		{id, "host.start", "{}"}, {id, "host.stop", `{"world":"w","revision":"r"}`},
-		{id, "host.select", `{"revision":"r"}`},
+		{id, "host.select", `{"revision":"r"}`}, {id, "host.generate", `{"revision":"r"}`},
 		{id, "host.delete", `{"revision":"r"}`},
 		{id, "host.read", "{}{}"}, {id, "host.read", strings.Repeat("x", 8192)},
 	} {
@@ -70,13 +71,36 @@ func TestAdminHost(t *testing.T) {
 		t.Fatal("untrusted request reached host")
 	}
 	body := check(200, admin, webOrigin, id, "host.read", "{}")
-	if h.calls[0].Port != 7777 {
+	if !strings.Contains(body, `"nextName":"Adventure_1"`) || h.calls[0].Port != 7777 {
 		t.Fatal(body, h.calls)
 	}
 	if !strings.Contains(body, `"health":{"cpuPercent":121.5,"memoryBytes":4294967296,"memoryTotalBytes":68719476736}`) {
 		t.Fatal(body)
 	}
-	check(200, admin, webOrigin, id, "host.delete", `{"revision":"r","world":"w"}`)
+	// A match is recorded while the form is open. Only an untouched suggestion advances.
+	_, err := f.db.Exec(`INSERT INTO match(start,end,game_mode,official_identity_subject,official_identity_fingerprint)
+    VALUES(1,2,'pvpa','local','test'),(2,3,'arenas','local','test')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const gen = `{"revision":"r","options":{"name":"Adventure_1","seed":"a","size":"small","difficulty":"classic","evil":"random"}}`
+	for _, name := range []string{"Winter Run", "Adventure_1"} {
+		check(200, admin, webOrigin, id, "host.generate", strings.Replace(gen, "Adventure_1", name, 1))
+		if got := h.calls[len(h.calls)-1].Options.Name; got != name {
+			t.Fatalf("submitted %q, got %q", name, got)
+		}
+	}
+	check(200, admin, webOrigin, id, "host.generate", strings.Replace(gen, `"name":"Adventure_1",`, "", 1))
+	if h.calls[3].Action != "host.read" || h.calls[4].Options.Name != "Adventure_2" || h.calls[4].Options.Seed != "a" {
+		t.Fatal(h.calls)
+	}
+	check(200, admin, webOrigin, "duels-1", "host.generate", gen)
+	if h.calls[5].Options.Name != "Adventure_1" || h.calls[5].Port != 7791 {
+		t.Fatal(h.calls[5])
+	}
+	if body = check(200, admin, webOrigin, id, "host.delete", `{"revision":"r","world":"w"}`); !strings.Contains(body, `"nextName":"Adventure_3"`) {
+		t.Fatal(body)
+	}
 	h.err = errors.New("changed")
 	check(409, admin, webOrigin, id, "host.select", `{"revision":"r","world":"w"}`)
 	check(409, admin, webOrigin, id, "host.delete", `{"revision":"r","world":"w"}`)
@@ -85,9 +109,31 @@ func TestAdminHost(t *testing.T) {
 	if err := os.WriteFile(f.idsFile, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check(403, admin, webOrigin, id, "host.start", `{"revision":"r"}`)
-	if len(h.calls) != 5 {
+	check(403, admin, webOrigin, id, "host.generate", gen)
+	if len(h.calls) != 10 {
 		t.Fatal("revoked session reached host")
+	}
+}
+
+func TestAdminHostProgress(t *testing.T) {
+	f := newWebAuthFixture(t)
+	h := &testHost{snapshot: &gamehost.Status{Revision: "r", State: "generating", Worlds: []gamehost.World{},
+		Generation: &worldgen.Progress{Overall: 47.8, Current: 52.9, Message: "Making the world bloody", Evil: "crimson"}}}
+	registerServerHost(f.router, newWebAuth(f.db, f.idsFile), h)
+	admin := f.signIn(t, webAdminID)
+	read := func() string {
+		w := f.send(hostForm("adventure-1", "host.read", "{}"), admin, webOrigin)
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "private, no-store" {
+			t.Fatalf("private host read: %d", w.Code)
+		}
+		return w.Body.String()
+	}
+	if body := read(); !strings.Contains(body, `"generation":{"message":"Making the world bloody","overall":47.8,"current":52.9,"evil":"crimson"}`) || strings.Contains(body, "nextName") {
+		t.Fatal(body)
+	}
+	h.snapshot.State, h.snapshot.Stage, h.snapshot.Generation = "running", "mods", nil
+	if body := read(); !strings.Contains(body, `"stage":"mods"`) || strings.Contains(body, "generation") {
+		t.Fatal(body)
 	}
 }
 
@@ -117,7 +163,8 @@ func TestAdminHostInfo(t *testing.T) {
 	body := w.Body.String()
 	if w.Code != 200 || len(h.calls) != 1 || h.calls[0].Action != "host.info" || h.calls[0].Port != 7777 ||
 		w.Header().Get("Cache-Control") != "private, no-store" || !strings.Contains(body, `"health":{"memoryTotalBytes":64000}`) ||
-		!strings.Contains(body, `"specs":[{"title":"System","help":"System details.","rows":[{"label":"Kernel","value":"6.1","help":"Linux version."}]}]`) {
+		!strings.Contains(body, `"specs":[{"title":"System","help":"System details.","rows":[{"label":"Kernel","value":"6.1","help":"Linux version."}]}]`) ||
+		strings.Contains(body, "nextName") {
 		t.Fatal(w.Code, body, h.calls)
 	}
 }

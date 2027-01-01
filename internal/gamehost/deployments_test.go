@@ -69,7 +69,7 @@ func form(t *testing.T, action, revision string, files map[string][]byte, fields
 func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
 	t.Helper()
 	root := t.TempDir()
-	cfg := Config{PackRoot: t.TempDir()}
+	cfg := Config{PackRoot: t.TempDir(), Generator: &worldgen.Host{Dir: root, Executable: filepath.Join(root, "unused")}}
 	for i, id := range []string{"adventure-1", "adventure-2", "duels-1"} {
 		dir := filepath.Join(root, id, "save")
 		w := filepath.Join(dir, "Worlds")
@@ -81,7 +81,7 @@ func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
 				t.Fatal(err)
 			}
 		}
-		cfg.Servers = append(cfg.Servers, Server{ID: id, Port: 49000 + i, WorldDir: w,
+		cfg.Servers = append(cfg.Servers, Server{ID: id, Port: 49000 + i, WorldDir: w, AllowGeneration: true,
 			Launch: worldgen.Host{Dir: root, Executable: filepath.Join(root, "unused"), Args: []string{"-tmlsavedirectory", dir}}})
 	}
 	host, err := New(cfg)
@@ -101,7 +101,7 @@ func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
 
 func TestDeploymentLifecycle(t *testing.T) {
 	cfg, host, fake, client := deploymentFixture(t)
-	root := cfg.Servers[0].Launch.Dir
+	root := cfg.Generator.Dir
 	var err error
 	ctx := context.Background()
 	send := func(code int, actor, action, revision string, files map[string][]byte) Deployment {
@@ -137,7 +137,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 	one, two := cfg.Servers[0], cfg.Servers[1]
 	read := one.request("read", Status{})
 	before := require(t, host, read)
-	if before.Atlas == nil || *before.Atlas != (Dimensions{4586, 1286}) {
+	if before.AdventureFloor != 205 || before.Atlas == nil || *before.Atlas != (Dimensions{4586, 1286}) {
 		t.Fatal(before)
 	}
 	for _, s := range []Server{one, two} {

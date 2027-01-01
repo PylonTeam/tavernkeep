@@ -20,17 +20,19 @@ import (
 )
 
 type Config struct {
-	PackRoot string   `json:"packRoot,omitempty"`
-	Servers  []Server `json:"servers"`
+	PackRoot  string         `json:"packRoot,omitempty"`
+	Generator *worldgen.Host `json:"generator,omitempty"`
+	Servers   []Server       `json:"servers"`
 }
 
 type Server struct {
-	ID           string        `json:"id"`
-	Port         int           `json:"port"`
-	WorldDir     string        `json:"worldDir"`
-	InitialWorld string        `json:"initialWorld,omitempty"` // optional filename on first use
-	Launch       worldgen.Host `json:"launch"`
-	AutoStart    bool          `json:"autoStart"`
+	ID              string        `json:"id"`
+	Port            int           `json:"port"`
+	WorldDir        string        `json:"worldDir"`
+	InitialWorld    string        `json:"initialWorld,omitempty"` // optional filename on first use
+	Launch          worldgen.Host `json:"launch"`
+	AllowGeneration bool          `json:"allowGeneration"`
+	AutoStart       bool          `json:"autoStart"`
 }
 
 type Request struct {
@@ -41,32 +43,40 @@ type Request struct {
 }
 
 type Edit struct {
-	Revision string `json:"revision,omitempty"`
-	World    string `json:"world,omitempty"`
+	Revision string            `json:"revision,omitempty"`
+	World    string            `json:"world,omitempty"`
+	Options  *worldgen.Options `json:"options,omitempty"`
 }
 
 type Status struct {
-	Atlas        *Dimensions `json:"atlas,omitempty"`
-	Health       *Health     `json:"health,omitempty"`
-	Specs        []SpecGroup `json:"specs,omitempty"`
-	Revision     string      `json:"revision"`
-	State        string      `json:"state"`
-	Stage        string      `json:"stage,omitempty"`
-	StagePercent *int        `json:"stagePercent,omitempty"`
-	StageDetail  string      `json:"stageDetail,omitempty"`
-	Selected     string      `json:"selected"`
-	Worlds       []World     `json:"worlds"`
-	Problem      string      `json:"problem,omitempty"`
+	Atlas          *Dimensions        `json:"atlas,omitempty"`
+	AdventureFloor int                `json:"adventureFloor,omitempty"`
+	Health         *Health            `json:"health,omitempty"`
+	Specs          []SpecGroup        `json:"specs,omitempty"`
+	Revision       string             `json:"revision"`
+	State          string             `json:"state"`
+	Stage          string             `json:"stage,omitempty"`
+	StagePercent   *int               `json:"stagePercent,omitempty"`
+	StageDetail    string             `json:"stageDetail,omitempty"`
+	Generation     *worldgen.Progress `json:"generation,omitempty"`
+	Selected       string             `json:"selected"`
+	Worlds         []World            `json:"worlds"`
+	CanGenerate    bool               `json:"canGenerate"`
+	Problem        string             `json:"problem,omitempty"`
+	GenerationOnly bool               `json:"generationOnly,omitempty"`
 }
 
 type Host struct {
-	releases sync.Mutex
-	unit     unitCommand
-	config   Config
-	servers  map[string]*instance
-	ctx      context.Context
-	cancel   context.CancelFunc
-	jobs     sync.WaitGroup
+	releases       sync.Mutex
+	adventureFloor int
+	unit           unitCommand
+	config         Config
+	servers        map[string]*instance
+	ctx            context.Context
+	cancel         context.CancelFunc
+	generating     chan struct{}
+	generate       func(context.Context, string, worldgen.Options, worldgen.Host, string, func(worldgen.Progress)) error
+	jobs           sync.WaitGroup
 }
 
 type instance struct {
@@ -77,6 +87,7 @@ type instance struct {
 	state, selected, revision, problem string
 	invocation                         string
 	pending                            bool
+	generation                         *worldgen.Progress
 	sample                             cpuSample
 	cpu                                *float64
 	specs                              specCache
@@ -90,7 +101,10 @@ func New(config Config) (*Host, error) {
 	if len(config.Servers) == 0 {
 		return nil, errors.New("no game servers configured")
 	}
-	h := &Host{unit: systemd, config: config, servers: make(map[string]*instance)}
+	if g := config.Generator; g != nil && (!filepath.IsAbs(g.Executable) || !filepath.IsAbs(g.Dir)) {
+		return nil, errors.New("world generator needs an absolute executable and working directory")
+	}
+	h := &Host{unit: systemd, config: config, servers: make(map[string]*instance), generating: make(chan struct{}, 1), generate: worldgen.GeneratePack}
 	ports, folders := map[int]bool{}, map[string]bool{}
 	for _, cfg := range config.Servers {
 		s, err := configuredInstance(cfg)
@@ -100,7 +114,16 @@ func New(config Config) (*Host, error) {
 		if folders[s.config.WorldDir] || h.servers[cfg.ID] != nil || ports[cfg.Port] {
 			return nil, fmt.Errorf("duplicate server, port or world directory for %q", cfg.ID)
 		}
+		if cfg.AllowGeneration && config.Generator == nil {
+			return nil, fmt.Errorf("missing generator for %q", cfg.ID)
+		}
 		s.host = h
+		if gameMode(cfg.ID) == "adventure" {
+			list, err := worlds(s.config.WorldDir)
+			if err == nil {
+				h.adventureFloor = max(h.adventureFloor, worldFloor(list))
+			}
+		}
 		h.servers[cfg.ID], folders[s.config.WorldDir], ports[cfg.Port] = s, true, true
 	}
 	h.ctx, h.cancel = context.WithCancel(context.Background())
@@ -150,6 +173,7 @@ func configuredInstance(cfg Server) (*instance, error) {
 
 func (s *instance) transition(state, problem string) {
 	s.state, s.problem, s.revision = state, problem, rand.Text()
+	s.generation = nil
 	s.sample, s.cpu = cpuSample{}, nil
 }
 
@@ -212,6 +236,11 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	list, scanErr := worlds(s.config.WorldDir)
 	var atlas *Dimensions
 	var packProblem error
+	var floor int
+	adventure := gameMode(s.config.ID) == "adventure"
+	if adventure {
+		floor = max(h.adventureFloor, worldFloor(list))
+	}
 	// A new assignment invalidates open confirmations, including world size.
 	if !s.pending {
 		id, dir, err := assignedPack(h.config.PackRoot, s.config.ID)
@@ -223,13 +252,20 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 			s.packID, s.packDir, s.revision = id, dir, rand.Text()
 		}
 	}
-	if gameMode(s.config.ID) == "adventure" && s.packDir != "" && packProblem == nil {
-		w, height, err := worldgen.AtlasSize(s.packDir)
+	assignmentOK := packProblem == nil
+	if adventure && s.packDir == "" && s.config.AllowGeneration && assignmentOK {
+		packProblem = errors.New("Assign an Adventure package with AtlasGen before generating a world.")
+	}
+	if adventure && s.packDir != "" && assignmentOK {
+		w, height, err := worldgen.AtlasGenerationSize(s.packDir)
 		if err == nil {
 			atlas = &Dimensions{w, height}
 		} else {
 			packProblem = err
 		}
+	}
+	if packProblem != nil && r.Action == "host.generate" {
+		return Status{}, packProblem
 	}
 	if scanErr != nil {
 		// An unavailable directory must never prevent access to the
@@ -251,15 +287,21 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		}
 		health = nil
 	}
-	result := Status{Health: health, Revision: s.revision, State: s.state, Selected: s.selected, Worlds: list, Problem: s.problem}
-	result.Atlas = atlas
+	result := Status{Health: health, Revision: s.revision, State: s.state, Selected: s.selected, Worlds: list, CanGenerate: s.config.AllowGeneration, Problem: s.problem}
+	result.Atlas, result.AdventureFloor = atlas, floor
 	startup := s.startup()
 	result.Stage, result.StagePercent, result.StageDetail = startup.stage, startup.percent, startup.detail
+	result.Generation = s.generation
 	if scanErr != nil {
+		result.CanGenerate = false
 		result.Problem = "The world directory is unavailable."
 	} else if packProblem != nil {
+		result.CanGenerate = false
+		// Generation settings do not prevent hosting an existing world. Never
+		// replace a real lifecycle failure with the generation warning.
 		if result.Problem == "" {
 			result.Problem = packProblem.Error()
+			result.GenerationOnly = assignmentOK
 		}
 	}
 	return result, nil
@@ -273,7 +315,7 @@ func (s *instance) apply(r Request, list []World) error {
 		}
 		s.requestStop(r.Action == "host.restart")
 		return nil
-	case "host.start", "host.select", "host.delete":
+	case "host.start", "host.select", "host.delete", "host.generate":
 		if s.pending || (s.state != "stopped" && s.state != "crashed") {
 			return errors.New("Wait until the server has stopped.")
 		}
@@ -321,8 +363,34 @@ func (s *instance) apply(r Request, list []World) error {
 		}
 		return errors.New("That world is no longer available.")
 	}
-	release()
-	return errors.New("Unknown host action.")
+	if !s.config.AllowGeneration || r.Options == nil {
+		release()
+		return errors.New("World generation is not configured for this server.")
+	}
+	if err := worldgen.Validate(*r.Options); err != nil {
+		release()
+		return errors.New("Invalid world settings. Check the name, seed and options.")
+	}
+	if (gameMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
+		release()
+		return errors.New("The world size no longer matches the assigned package. Refresh and try again.")
+	}
+	if slices.ContainsFunc(list, func(w World) bool { return w.Name == r.Options.Name }) {
+		release()
+		return errors.New("A world with this name already exists. Choose another name.")
+	}
+	select {
+	case s.host.generating <- struct{}{}:
+		s.pending = true
+		s.transition("generating", "")
+		s.generation = &worldgen.Progress{Evil: r.Options.Evil}
+		s.host.jobs.Add(1)
+		go s.runGeneration(*r.Options, release)
+		return nil
+	default:
+		release()
+		return errors.New("Another world is being generated. Try again when it finishes.")
+	}
 }
 
 func (s *instance) portFree() bool {

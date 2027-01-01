@@ -82,15 +82,44 @@ configured server port. The browser never supplies a launch command or path.
 | `host.info` | `{}` |
 | `host.start`, `host.stop`, `host.restart` | Current `revision` |
 | `host.select` | Current `revision` and an opaque `world` ID |
+| `host.generate` | Current `revision` and `options` with `name`, `seed`, `size`, `difficulty`, `evil` |
 
-Each successful request returns `revision`, `state`, `worlds`, `selected`
-and optional `problem`. Each world contains an
+Use lowercase values for size (small, medium, large), difficulty (journey,
+classic, expert, master) and evil (random, corruption, crimson). When
+`atlas: {width, height}` is present, send `size: "atlas"`. Dimensions come
+from the assigned package. A blank seed requests a random seed. On Adventure,
+`nextName` suggests the first number above the completed Adventure count,
+existing numbered saves and prior SQLite reservations. Omit `name` or leave it
+empty to reserve the next number at generation time. An explicit name is used
+as submitted and skips reservation. Interrupted automatic requests can leave gaps.
+
+Each successful request returns `revision`, `state`, `worlds`, `selected`,
+`canGenerate` and optional `problem` or `nextName`. Each world contains an
 opaque ID, name, size in bytes and modification time in Unix milliseconds.
 The Host tab polls `host.read` every five seconds while visible, more often
 during transitions. States are `stopped`, `starting`, `running`, `stopping`,
-`restarting` and `crashed`. Running means the service is active.
+`restarting`, `generating` and `crashed`. Running means the service is active.
 Use a fresh server probe to determine whether players can connect.
 
+During generation, `generation` contains `evil`, the current pass `message`,
+and `overall` and `current` percentages from 0 to 100. An empty message means
+the generator is preparing. The optional `passes` list preserves order and
+repeated names. `passNumber` starts at 1. When `passRangeEnd` is present,
+the vanilla progress readings place the current pass in that inclusive
+range. `passesComplete` marks the end of generation passes. Only the return
+to `stopped` without a problem confirms that the save was verified and selected.
+
+While `state` is `generating`, AtlasGen may include `generation.preview` with
+`sequence`, sampled `width` and `height`, and original `worldWidth` and
+`worldHeight`. To read that frame, send a credentialed form to
+`POST /admin/host-preview` with the server `id`, the same host `revision`
+and the advertised `sequence`. The admin-only response is a gzip-encoded
+`application/octet-stream`. After browser decompression, read exactly
+`width * height` little-endian uint16 tile codes in column order. Cell
+`(x, y)` starts at byte `2 * (x * height + y)`. A 409 means the frame
+or job changed. Refresh `host.read` before requesting another frame.
+
+Progress updates keep the same `revision` throughout a generation job.
 During startup, optional `stage` gives the current milestone. `stageDetail`
 can name a task during `mods` or `content`, and `stagePercent` gives a
 0–100 reading during `world` or `liquids` when tModLoader reports one.
@@ -105,8 +134,8 @@ server rows or map feeds.
 
 The Info tab requests `host.info` every five seconds while visible. This
 read-only, admin-only action returns the current host state and available
-`health` metrics and adds an optional `specs` array of `SpecGroup` objects.
-Each group and row includes a short
+`health` metrics, omits the Adventure name preview and adds an optional
+`specs` array of `SpecGroup` objects. Each group and row includes a short
 help description. Values include display units.
 
 ```ts

@@ -12,10 +12,10 @@ in-memory map recording.
 
 The [example](pylon-host.example.json) puts each game under `/pylon/servers/<id>/`.
 Games can [share a read-only build](shared-runtime.md) from
-`/pylon/tModLoader/<version>/`.
-For shared mods, file uploads and selective releases, see the
+`/pylon/tModLoader/<version>/`. The generator keeps its own installation.
+For shared mods, file uploads, selective releases and AtlasGen see the
 [deployment guide](deployments.md). Hosts without `packRoot` can still start
-existing worlds.
+existing worlds. Creating an Adventure world requires an assigned package.
 
 ## Setup
 
@@ -40,7 +40,7 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
    | Account | Access |
    |---|---|
    | Tavernkeep | `pylon-control` for the Unix socket |
-   | `pylon-host` | `pylon-control` primary group, `pylon-worlds` supplementary group |
+   | `pylon-host` | `pylon-control` primary group, `pylon-worlds` supplementary group, private generator installation |
    | `pylon` | `pylon-worlds` group, read access to tModLoader, individual game logs, mods, saves and official credentials |
 
 3. Adapt [the example](pylon-host.example.json) to `/etc/pylon/host.json`
@@ -60,13 +60,19 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
    `-official` takes the secret file path. `-live` enables map capture. For
    isolated tests omit both, use an empty mod set, a disposable save and a
    loopback binding.
-5. Install both service files under `/etc/systemd/system/` and
+5. Use a separate complete tModLoader 1.4.4.9 installation under `generator`
+   with the DLL argument only. Enable `allowGeneration` for the relevant
+   instances. The generator uses a fresh temporary save, empty workshop and
+   English menu. Adventure loads only AtlasGen and its world config during
+   generation. Starting the game installs the full assigned package.
+   Other modes keep vanilla generation.
+6. Install both service files under `/etc/systemd/system/` and
    [the Polkit rule](49-pylon-host.rules) in `/etc/polkit-1/rules.d/`.
    The rule permits only starting and stopping the eight named game units.
    Keep the ID list aligned with `servers.go`. Add
    `TAVERNKEEP_HOST_SOCKET=/run/pylon-host/control.sock` to Tavernkeep's
    environment. The API returns 503 when the socket is unavailable.
-6. For the initial handover, schedule a maintenance window, back up worlds
+7. For the initial handover, schedule a maintenance window, back up worlds
    and retire the previous launcher. The controller cannot adopt outside
    processes. Reload systemd, enable and start **only** `pylon-host.service`
    and restart Tavernkeep to pick up its group and environment. The template
@@ -74,7 +80,7 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
 
 ## Startup and recovery
 
-- The example starts with all games stopped. Select a world in
+- The example starts with all games stopped. Select or create a world in
   **Host**, then choose **Start**. Optional `initialWorld` is a top-level
   filename including `.wld` used before the first saved selection.
   `autoStart` is the initial policy. Website Start and Stop persist the
@@ -91,6 +97,7 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
   controller only reads a milestone for the current systemd invocation.
   Update both Tavernkeep and the `pylon-host` binary for progress reporting.
   Existing game processes pick up the wrapper on their next normal start.
+  Generation reports progress directly from the private tModLoader menu.
 - Systemd retries unexpected exits after 10 seconds, with a limit of four
   starts per five minutes including manual starts. A failed unit stays
   down after the limit. Check `journalctl -u pylon-game@adventure-1.service`
@@ -101,9 +108,13 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
   the unit's cgroup cache. For host-specific limits, use per-instance
   systemd drop-ins. The supplied template does not cap CPU or memory.
   A running process is shown as online only after a fresh server probe.
-- Older worlds in `PylonWorlds/world-*/` stay available. The picker persists an opaque ID in `.pylon-world`. The game
-  holds an exclusive world directory lock through save and exit.
-  Older saves remain until an admin deletes them in
+- New worlds are saved as `<name>.wld` and `<name>.twld` in the world
+  directory. An existing name is refused. Older worlds in
+  `PylonWorlds/world-*/` stay available. The picker persists an opaque ID in `.pylon-world`. The game
+  holds an exclusive world directory lock through save and exit. Generation
+  runs one job per host at a time with a 15-minute timeout. A verified
+  `.wld` and `.twld` pair is published together. A controller restart cancels
+  unfinished generation. Older saves remain until an admin deletes them in
   **Host**, which also removes their `.bak` copies. The selected world
   cannot be deleted. Monitor disk usage.
 - To go back to an older world, stop the game, select it and start. To retire the controller, stop all games first. Disabling
