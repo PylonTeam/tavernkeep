@@ -212,22 +212,32 @@ func replaceFile(path string, data []byte) error {
 
 // The game account can only report an ID. Trust package information exclusively
 // from the controller-owned manifest, never a path or executable from the game.
-func installedID(save string) string {
+func installedID(save string) (string, error) {
 	path := filepath.Join(save, installedFile)
 	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 65 {
-		return ""
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !st.Mode().IsRegular() || st.Size() > 65 {
+		return "", errors.New("invalid installed package marker")
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return ""
+		return "", err
 	}
 	defer f.Close()
 	b, err := io.ReadAll(io.LimitReader(f, 66))
-	if err == nil && packs.ValidID(strings.TrimSpace(string(b))) {
-		return strings.TrimSpace(string(b))
+	if err != nil {
+		return "", err
 	}
-	return ""
+	id := strings.TrimSpace(string(b))
+	if len(b) > 65 || !packs.ValidID(id) {
+		return "", errors.New("invalid installed package ID")
+	}
+	return id, nil
 }
 
 func manifest(dir, id string) (packs.Manifest, error) {
@@ -260,7 +270,7 @@ func (h *Host) overview(mode, dir string, index releaseIndex) (Deployment, error
 			continue
 		}
 		row := ServerPack{ID: cfg.ID, Port: cfg.Port}
-		if id := installedID(filepath.Dir(cfg.WorldDir)); id != "" {
+		if id, err := installedID(filepath.Dir(cfg.WorldDir)); err == nil && id != "" {
 			if m, e := manifest(dir, id); e == nil {
 				row.Installed = &m
 			}
@@ -299,6 +309,33 @@ func changes(dir, from, to string) ([]string, error) {
 	return list, nil
 }
 
+// An empty mount point can look like a new slot. Require its save layout
+// before treating an absent marker and Mods folder as a first install.
+func keepInstalled(worlds, releases string, keep map[string]bool) error {
+	save := filepath.Dir(worlds)
+	id, err := installedID(save)
+	if err != nil {
+		return err
+	}
+	if info, err := os.Lstat(worlds); err != nil || !info.IsDir() {
+		return errors.New("world storage unavailable")
+	}
+	if id == "" {
+		if _, err := os.Lstat(filepath.Join(save, "Mods")); errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+	}
+	linked, err := packs.LinkedReleases(save, releases)
+	if err != nil {
+		return err
+	}
+	keep[id] = true
+	for _, release := range linked {
+		keep[release] = true
+	}
+	return nil
+}
+
 // Keep the last three applied packs, the draft and whatever a server still has
 // installed. A game keeps its pack until its next launch, so read its links too.
 func (h *Host) prune(mode, dir string, idx releaseIndex) {
@@ -307,17 +344,18 @@ func (h *Host) prune(mode, dir string, idx releaseIndex) {
 		keep[id] = true
 	}
 	keep[idx.Active], keep[idx.Staged] = true, true
+	releases := filepath.Join(dir, "releases")
 	for _, id := range h.modeServers(mode) {
-		save := filepath.Dir(h.servers[id].config.WorldDir)
-		keep[installedID(save)] = true
-		mods, _ := filepath.Glob(filepath.Join(save, "Mods", "*.tmod"))
-		for _, mod := range mods {
-			if target, err := os.Readlink(mod); err == nil {
-				keep[filepath.Base(filepath.Dir(filepath.Dir(target)))] = true
-			}
+		if err := keepInstalled(h.servers[id].config.WorldDir, releases, keep); err != nil {
+			log.Printf("%s: defer pack cleanup: %v", id, err)
+			return
 		}
 	}
-	entries, err := os.ReadDir(filepath.Join(dir, "releases"))
+	entries, err := os.ReadDir(releases)
+	if err != nil {
+		log.Printf("%s: list releases: %v", mode, err)
+		return
+	}
 	for _, e := range entries {
 		if keep[e.Name()] || !e.IsDir() || !packs.ValidID(e.Name()) {
 			continue

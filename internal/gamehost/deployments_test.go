@@ -514,3 +514,65 @@ func TestDeploymentModAndConfigEdits(t *testing.T) {
 		t.Fatal("toggle left a draft that only differs in enabled.json order")
 	}
 }
+
+func TestPruneWaitsForAllServerStorage(t *testing.T) {
+	cfg, host, _, _ := deploymentFixture(t)
+	dir := filepath.Join(cfg.PackRoot, "adventure")
+	idx := releaseIndex{Active: strings.Repeat("b", 64)}
+	old := strings.Repeat("a", 64)
+	path := releaseDir(dir, old)
+	if err := os.MkdirAll(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".json", []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool) {
+		t.Helper()
+		host.prune("adventure", dir, idx)
+		for _, file := range []string{path, path + ".json"} {
+			if _, err := os.Stat(file); want && err != nil || !want && !os.IsNotExist(err) {
+				t.Fatalf("%s retained=%t, stat: %v", file, want, err)
+			}
+		}
+	}
+	save := filepath.Dir(cfg.Servers[1].WorldDir)
+	mods := filepath.Join(save, "Mods")
+	marker := filepath.Join(save, installedFile)
+	if err := os.Mkdir(mods, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(marker, []byte(old), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(save, save+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.Rename(save+".offline", save); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.WriteFile(marker, []byte("truncated"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.WriteFile(marker, []byte(idx.Active), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(mods); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.WriteFile(mods, []byte("unreadable directory"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+	if err := os.Remove(mods); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(mods, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+}

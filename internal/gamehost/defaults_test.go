@@ -53,7 +53,7 @@ func TestServersUseTheirGamemodePack(t *testing.T) {
 	if err := PreparePack(cfg, "adventure-1"); err != nil {
 		t.Fatal(err)
 	}
-	if installedID(filepath.Dir(cfg.Servers[0].WorldDir)) != base {
+	if id, err := installedID(filepath.Dir(cfg.Servers[0].WorldDir)); err != nil || id != base {
 		t.Fatal("offline preparation did not install the pack")
 	}
 	send(409, "apply", nil, nil)

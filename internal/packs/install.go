@@ -82,6 +82,28 @@ type change struct {
 	before, after slotFile
 }
 
+// LinkedReleases checks installed links with the same rules as installation.
+// A partial install can still reference a release other than the marked one.
+func LinkedReleases(save, releases string) ([]string, error) {
+	root, err := openDir(save)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if info, err := root.Lstat("Mods"); err != nil || !info.IsDir() {
+		return nil, errors.New("cannot inspect installed mods")
+	}
+	links, err := installedLinks(root, releases)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, target := range links {
+		ids = append(ids, filepath.Base(filepath.Dir(filepath.Dir(target))))
+	}
+	return ids, nil
+}
+
 // Never read through a game-owned link. Only recognize an earlier install
 // pointing at the same filename in the same mode's controller-owned store.
 func installedLinks(root *os.Root, releases string) (map[string]string, error) {
