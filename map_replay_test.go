@@ -25,7 +25,7 @@ import (
 const sampleReplayToken = "dfb1cdc493744269876ed936c628ccf4"
 const sampleMapState = `{"at":%d,"world":{"width":2,"height":2,"surface":1},
  "players":[{"name":"Kite","steamId":"76561198000000001","x":1,"y":1,"team":1,"life":50,"maxLife":100,
- "look":{"direction":1,"head":2,"shirtColor":4294967295,"extra":"private"},"extra":"private"}],
+ "look":{"direction":1,"head":2,"shirtColor":4294967295,"spiritAnimal":"wolf","extra":"private"},"extra":"private"}],
  "markers":[],"outlines":[],"chat":[{"text":"private"}],"logs":"private"}`
 
 func TestUpgradeSingleObjectReplay(t *testing.T) {
@@ -112,7 +112,7 @@ func TestRecordMapReplay(t *testing.T) {
 		if recording.Duration != 5000 || recording.Frames[0].At != recording.Starts[i] || len(recording.Frames[0].Checkpoint) == 0 || len(recording.Frames[0].Tiles) > 0 {
 			t.Fatal("bad part start")
 		}
-		if p := recording.Frames[0].Players[0]; p.SteamID != "76561198000000001" || p.Look == nil || p.Look.ShirtColor != 4294967295 {
+		if p := recording.Frames[0].Players[0]; p.SteamID != "76561198000000001" || p.Look == nil || p.Look.ShirtColor != 4294967295 || p.Look.SpiritAnimal != "wolf" {
 			t.Fatal("missing identity or outfit")
 		}
 		if p := recording.Frames[1].Players[0]; p.LookRef != 1 || p.Look != nil {

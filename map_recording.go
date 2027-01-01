@@ -50,6 +50,7 @@ type replayLook struct {
 	Legs            int      `json:"legs"`
 	Accessories     [][3]int `json:"accessories,omitempty"`
 	Dyes            [3]int   `json:"dyes"`
+	SpiritAnimal    string   `json:"spiritAnimal,omitempty"`
 }
 
 // Allowlist fields even inside the arrays. Chat and extra fields in the
@@ -225,7 +226,7 @@ func (r *mapRecording) recordLooks(frame *replayFrame) {
 		if p.Look == nil {
 			continue
 		}
-		if len(p.Look.Accessories) > 70 {
+		if len(p.Look.Accessories) > 70 || len(p.Look.SpiritAnimal) > 64 {
 			p.Look = nil
 			continue
 		}
