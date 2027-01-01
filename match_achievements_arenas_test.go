@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -289,7 +290,7 @@ func TestArenasMatchAchievementPreservesClaims(t *testing.T) {
 	}
 }
 
-func TestArenasMatchAchievementErrorsRollback(t *testing.T) {
+func TestArenasMatchAchievementErrors(t *testing.T) {
 	t.Run("missing definition", func(t *testing.T) {
 		conn := arenasTestDB(t)
 		seedArenasTestDefinitions(t, conn)
@@ -297,11 +298,15 @@ func TestArenasMatchAchievementErrorsRollback(t *testing.T) {
 		m := Match{GameMode: "arenas", Boss: arenasTestPointer(int16(262)), Players: map[uint64]Player{
 			arenasTestPlayer: {Winner: true, Kills: 5, BossDamage: arenasTestPointer(uint32(25))},
 		}}
-		if err := arenasTestMatch(t, conn, m); !errors.Is(err, ErrAchievementDoesNotExist) {
-			t.Fatalf("error=%v, want missing definition", err)
+		missing, err := missingMatchAchievements()
+		if err != nil || len(missing) != 9 || !slices.Contains(missing, "arenas/win_plantera") {
+			t.Fatalf("missing definitions: %v, %v", missing, err)
 		}
-		if got := arenasTestProgress(t, conn); len(got) != 0 {
-			t.Fatalf("failed match left partial progress: %v", got)
+		if err := arenasTestMatch(t, conn, m); err != nil {
+			t.Fatal(err)
+		}
+		if got := arenasTestProgress(t, conn); len(got) != 7 || got["arenas/win_plantera"] != 0 {
+			t.Fatalf("missing definition affected configured awards: %v", got)
 		}
 	})
 	t.Run("database error", func(t *testing.T) {
@@ -315,4 +320,45 @@ func TestArenasMatchAchievementErrorsRollback(t *testing.T) {
 			t.Fatalf("error=%v, want database error", err)
 		}
 	})
+}
+
+func TestMatchWithUnconfiguredAchievements(t *testing.T) {
+	conn := arenasTestDB(t)
+	missing, err := missingMatchAchievements()
+	if err != nil || len(missing) != 16 {
+		t.Fatalf("fresh database: %v, %v", missing, err)
+	}
+	for _, mode := range []string{"pvpa", "arenas"} {
+		m := Match{GameMode: mode, Teams: []*Team{nil, {}}, Players: map[uint64]Player{
+			arenasTestPlayer: {Team: 1, Winner: true, Kills: 100, Reward: 5},
+		}}
+		if mode == "arenas" {
+			m.Boss = arenasTestPointer(int16(262))
+		}
+		if _, created, err := recordMatch(m, OfficialIdentity{Subject: "fixture", Fingerprint: "fixture"}); err != nil || !created {
+			t.Fatalf("record %s: created=%t, err=%v", mode, created, err)
+		}
+	}
+	var gems int
+	if err := conn.QueryRow("SELECT gems FROM pending_gems WHERE id = ?", arenasTestPlayer).Scan(&gems); err != nil || gems != 10 {
+		t.Fatalf("gems=%d, err=%v", gems, err)
+	}
+	if got := arenasTestProgress(t, conn); len(got) != 0 {
+		t.Fatalf("created unconfigured achievements: %v", got)
+	}
+	// Real write errors still abort the whole report, including rewards.
+	seedArenasTestDefinitions(t, conn)
+	arenasTestExec(t, conn, `CREATE TRIGGER reject_win BEFORE INSERT ON achievement WHEN NEW.name='win_1'
+		BEGIN SELECT RAISE(ABORT, 'fixture'); END;`)
+	m := Match{GameMode: "arenas", Boss: arenasTestPointer(int16(4)), Teams: []*Team{nil, {}},
+		Players: map[uint64]Player{arenasTestPlayer: {Team: 1, Winner: true, Kills: 5, Reward: 5}}}
+	if _, _, err := recordMatch(m, OfficialIdentity{Subject: "fixture", Fingerprint: "fixture"}); !errors.Is(err, ErrDatabase) {
+		t.Fatalf("write failure: %v", err)
+	}
+	if got := arenasTestProgress(t, conn); len(got) != 0 {
+		t.Fatalf("rolled-back awards: %v", got)
+	}
+	if err := conn.QueryRow("SELECT gems FROM pending_gems WHERE id = ?", arenasTestPlayer).Scan(&gems); err != nil || gems != 10 {
+		t.Fatalf("rolled-back gems=%d, err=%v", gems, err)
+	}
 }

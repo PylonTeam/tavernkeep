@@ -189,6 +189,11 @@ func main() {
 	}
 	defer db.Close()
 	defer closeStatements()
+	if missing, err := missingMatchAchievements(); err != nil {
+		log.Fatalf("check match achievements: %v", err)
+	} else if len(missing) > 0 {
+		log.Printf("Missing achievement_def entries, matches will skip these awards: %s", strings.Join(missing, ", "))
+	}
 
 	// Reuse the server's Steam key by default. An explicit empty override
 	// disables public avatars independently of game authentication.
