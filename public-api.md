@@ -469,8 +469,13 @@ when ports change. Set `TAVERNKEEP_TML_NET_VERSION` on the API host if
 the game packs move beyond `tModLoader v2026.10.3.1!2026.10.3`.
 All readers share one background 15-second snapshot, with up to four
 parallel checks and a four-second overall deadline. Failed instances
-back off to 30 then 60 seconds. HTTP responses use `no-store`. Refresh
-visible pages about every 15 seconds and stop in the background.
+back off to 30 then 60 seconds. With the host socket configured, the API
+checks the controller once a second for changed game console sockets.
+A change triggers a fresh game probe for that slot, bypassing backoff.
+This covers both CLI and website actions. After a restart, wait for
+the new game's delayed sample before showing its scoreboard.
+HTTP responses use `no-store`. Refresh visible pages about every 15
+seconds and stop in the background.
 
 ### Population history
 

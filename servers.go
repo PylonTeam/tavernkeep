@@ -79,6 +79,7 @@ type serverRow struct {
 	RequiredMods     []serverMod  `json:"requiredMods,omitempty"`
 
 	retryDelay time.Duration
+	session    int64
 }
 
 type serverList struct {
@@ -95,6 +96,7 @@ type serverBrowser struct {
 	population *populationHistory
 
 	mu         sync.Mutex
+	raw        []serverRow // Full hashes for comparison across partial refreshes.
 	rows       []serverRow
 	expires    time.Time
 	refreshing chan struct{}
@@ -191,6 +193,58 @@ func (b *serverBrowser) monitor(ctx context.Context) {
 	}
 }
 
+// Both the CLI and the website start games through the same controller.
+// Check cheap socket metadata there, without running systemctl or reading
+// game files as the API user. Keep normal polling if the host is down.
+func (b *serverBrowser) watchReadiness(ctx context.Context, read func(context.Context) (map[string]int64, error)) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	var seen [len(communityServers)]int64
+	var remaining [len(communityServers)]int
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		ready, err := read(ctx)
+		if err != nil {
+			continue
+		}
+		var changed map[int]int64
+		for id, stamp := range ready {
+			i, ok := serverIndexByID[id]
+			if !ok {
+				continue
+			}
+			if stamp != seen[i] {
+				seen[i], remaining[i] = stamp, 4
+			}
+			if remaining[i] > 0 {
+				if changed == nil {
+					changed = make(map[int]int64)
+				}
+				changed[i] = stamp
+				remaining[i]--
+			}
+		}
+		if len(changed) == 0 {
+			continue
+		}
+		rows := b.refreshSlots(ctx, changed)
+		if rows == nil {
+			return
+		}
+		// The listening port can briefly outlive the socket during save.
+		// Bound retries even if a crashed wrapper left a stale socket.
+		for i, stamp := range changed {
+			if online := rows[i].State == "online" || rows[i].State == "full"; online == (stamp != 0) {
+				remaining[i] = 0
+			}
+		}
+	}
+}
+
 // Keep availability, address, world, mods and population current. Never
 // fall back to a live scoreboard when there is no delayed sample yet.
 func (b *serverBrowser) spectatorRows(current []serverRow, now time.Time) []serverRow {
@@ -210,7 +264,7 @@ func (b *serverBrowser) spectatorRows(current []serverRow, now time.Time) []serv
 		if (row.State != "online" && row.State != "full") || (row.ModeVerified != nil && !*row.ModeVerified) {
 			continue
 		}
-		if past == nil || (past[i].State != "online" && past[i].State != "full") {
+		if past == nil || past[i].session != row.session || (past[i].State != "online" && past[i].State != "full") {
 			row.MatchPending = true
 			continue
 		}
@@ -223,28 +277,36 @@ func (b *serverBrowser) spectatorRows(current []serverRow, now time.Time) []serv
 // A refresh belongs to all readers. A canceled HTTP request can stop waiting
 // without interrupting other readers or starting another set of probes.
 func (b *serverBrowser) snapshot(ctx context.Context) []serverRow {
-	b.mu.Lock()
-	if time.Now().Before(b.expires) {
-		defer b.mu.Unlock()
-		return b.rows
-	}
-	if b.refreshing == nil {
-		b.refreshing = make(chan struct{})
-		go b.refresh(b.rows)
-	}
-	done := b.refreshing
-	b.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-done:
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		return b.rows
-	}
+	return b.refreshSlots(ctx, nil)
 }
 
-func (b *serverBrowser) refresh(previous []serverRow) {
+// A changed slot may be in the middle of a minute of offline backoff.
+// Wait for any older probe to publish, then check the change once ourselves.
+func (b *serverBrowser) refreshSlots(ctx context.Context, changed map[int]int64) []serverRow {
+	for ctx.Err() == nil {
+		b.mu.Lock()
+		full := !time.Now().Before(b.expires)
+		if !full && len(changed) == 0 {
+			defer b.mu.Unlock()
+			return b.rows
+		}
+		if b.refreshing == nil {
+			b.refreshing = make(chan struct{})
+			go b.refresh(b.raw, full, changed)
+			changed = nil
+		}
+		done := b.refreshing
+		b.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-done:
+		}
+	}
+	return nil
+}
+
+func (b *serverBrowser) refresh(previous []serverRow, full bool, changed map[int]int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	rows := make([]serverRow, len(communityServers))
@@ -258,9 +320,13 @@ func (b *serverBrowser) refresh(previous []serverRow) {
 		if old.Stale && time.Since(*old.LastSuccessAt) >= lastCountTTL {
 			old.Players, old.Capacity, old.Stale = nil, nil, false
 		}
-		if old.retryDelay > 0 && time.Since(old.CheckedAt) < old.retryDelay {
+		session, force := changed[i]
+		if !force && (!full || time.Since(old.CheckedAt) < old.retryDelay) {
 			rows[i] = old
 			continue
+		}
+		if force {
+			old.session = session
 		}
 		slots <- struct{}{}
 		wg.Go(func() {
@@ -270,24 +336,32 @@ func (b *serverBrowser) refresh(previous []serverRow) {
 		})
 	}
 	wg.Wait()
+	raw := slices.Clone(rows)
+	for i := range rows {
+		rows[i].RequiredMods = slices.Clone(rows[i].RequiredMods)
+	}
 	compareMods(rows)
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.rows = rows
-	b.history = append(b.history, serverSample{time.Now(), rows})
-	// Nine probes cover the 90-second delay plus refresh jitter.
-	if len(b.history) > 9 {
-		b.history = slices.Delete(b.history, 0, len(b.history)-9)
+	b.raw, b.rows = raw, rows
+	// Keep the regular sampling cadence. Rapid restarts must not evict
+	// the delayed scoreboards of other games or postpone their probes.
+	if full {
+		b.history = append(b.history, serverSample{time.Now(), rows})
+		// Nine probes cover the 90-second delay plus refresh jitter.
+		if len(b.history) > 9 {
+			b.history = slices.Delete(b.history, 0, len(b.history)-9)
+		}
+		b.expires = time.Now().Add(serverTTL)
 	}
-	b.expires = time.Now().Add(serverTTL)
 	close(b.refreshing)
 	b.refreshing = nil
 }
 
 func checkedServer(server communityServer, old serverRow, result serverProbeResult, now time.Time) serverRow {
 	row := serverRow{communityServer: server, Host: publicGameHost, State: result.State, CheckedAt: now,
-		ResponseMS: result.ResponseMS, LastSuccessAt: old.LastSuccessAt}
+		ResponseMS: result.ResponseMS, LastSuccessAt: old.LastSuccessAt, session: old.session}
 	switch result.State {
 	case "online":
 		row.Players, row.Capacity, row.LastSuccessAt = result.Players, result.Capacity, &now

@@ -30,7 +30,9 @@ func registerPylonRoutes(ctx context.Context, r *gin.Engine, servers *serverBrow
 
 	var host hostClient
 	if socket := os.Getenv("TAVERNKEEP_HOST_SOCKET"); socket != "" {
-		host = gamehost.NewClient(socket)
+		client := gamehost.NewClient(socket)
+		host = client
+		go servers.watchReadiness(ctx, client.Readiness)
 	}
 	const deployers = "./secret/deploy_steam_ids.txt"
 	registerManage(admin.Group("/manage"), web, deployers)

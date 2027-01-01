@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -295,6 +296,100 @@ func TestFailuresNeverRepeatMatchDetails(t *testing.T) {
 	if wrong.ModeVerified == nil || *wrong.ModeVerified || wrong.Match != nil || *wrong.Players != 5 {
 		t.Fatalf("mismatched mode details: %+v", wrong)
 	}
+}
+
+func TestReadinessRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newServerBrowser("", nil)
+		var slot, others atomic.Int32
+		var online atomic.Bool
+		b.probe = func(_ context.Context, address, _ string) serverProbeResult {
+			if address == "127.0.0.1:7777" {
+				slot.Add(1)
+				if !online.Load() {
+					return serverProbeResult{State: "refused"}
+				}
+			} else {
+				others.Add(1)
+			}
+			return serverProbeResult{State: "online", Details: &serverDetails{
+				Mods:  []serverMod{{Name: "PvPAdventure", Hash: strings.Repeat("a", 40)}},
+				Match: &serverMatch{StageID: "playing"},
+			}}
+		}
+		var stamp atomic.Int64
+		go b.monitor(t.Context())
+		go b.watchReadiness(t.Context(), func(context.Context) (map[string]int64, error) {
+			return map[string]int64{"adventure-1": stamp.Load(), "unknown": 42}, nil
+		})
+		synctest.Wait()
+		if row := b.snapshot(t.Context())[0]; row.retryDelay == 0 {
+			t.Fatal("expected offline backoff")
+		}
+		tick := func() serverRow {
+			time.Sleep(time.Second)
+			synctest.Wait()
+			return b.snapshot(t.Context())[0]
+		}
+		online.Store(true)
+		stamp.Store(1)
+		if row := tick(); row.State != "online" || row.RequiredMods[0].HashDiffers {
+			t.Fatalf("missed start or compared full hash to display hash: %+v", row)
+		}
+		tick()
+		stamp.Store(0) // Socket closes before the game finishes saving.
+		if row := tick(); row.State != "online" {
+			t.Fatal("socket alone marked a reachable game offline")
+		}
+		online.Store(false)
+		if row := tick(); row.State != "refused" {
+			t.Fatal("missed stop")
+		}
+		if slot.Load() != 4 || others.Load() != int32(len(communityServers)-1) || len(b.history) != 1 {
+			t.Fatalf("probes %d + %d, samples %d", slot.Load(), others.Load(), len(b.history))
+		}
+		online.Store(true)
+		stamp.Store(2)
+		tick()
+		time.Sleep(spectatorDelay + serverTTL)
+		synctest.Wait()
+		old := b.snapshot(t.Context())
+		if b.spectatorRows(old, time.Now())[0].Match == nil {
+			t.Fatal("delayed scoreboard never filled")
+		}
+		stamp.Store(3) // A restart between ticks.
+		tick()
+		rows := b.spectatorRows(b.snapshot(t.Context()), time.Now())
+		if !rows[0].MatchPending || rows[0].Match != nil || rows[1].Match == nil {
+			t.Fatal("restart mixed matches or evicted an unrelated scoreboard")
+		}
+	})
+}
+
+func TestReadinessDuringProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newServerBrowser("", nil)
+		var calls atomic.Int32
+		block := make(chan struct{})
+		b.probe = func(_ context.Context, address, _ string) serverProbeResult {
+			if address == "127.0.0.1:7777" {
+				if calls.Add(1) > 1 {
+					return serverProbeResult{State: "online"}
+				}
+				<-block
+			}
+			return serverProbeResult{State: "refused"}
+		}
+		go b.snapshot(t.Context())
+		synctest.Wait()
+		go b.refreshSlots(t.Context(), map[int]int64{0: 42})
+		synctest.Wait()
+		close(block)
+		synctest.Wait()
+		if row := b.snapshot(t.Context())[0]; row.State != "online" || row.session != 42 || calls.Load() != 2 {
+			t.Fatalf("lost change during refresh: %+v, calls %d", row, calls.Load())
+		}
+	})
 }
 
 func TestModComparisonUsesFullHashAndExactVersion(t *testing.T) {

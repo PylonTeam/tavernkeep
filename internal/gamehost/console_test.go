@@ -168,15 +168,25 @@ func TestLiveConsole(t *testing.T) {
 	}
 	deadlines := make(chan string, 1)
 	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case deadlines <- r.Header.Get(consoleDeadlineHeader):
-		default:
+		if r.URL.Path == "/control" {
+			select {
+			case deadlines <- r.Header.Get(consoleDeadlineHeader):
+			default:
+			}
 		}
 		h.ServeHTTP(w, r)
 	})}
 	defer server.Close()
 	go server.Serve(l)
 	client := NewClient(path)
+	checkReady := func(want bool) {
+		t.Helper()
+		got, err := client.Readiness(context.Background())
+		if stamp, ok := got[s.ID]; err != nil || !ok || (stamp != 0) != want {
+			t.Fatalf("readiness %v, %v, want %v", got, err, want)
+		}
+	}
+	checkReady(false)
 
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
@@ -192,6 +202,7 @@ func TestLiveConsole(t *testing.T) {
 		if _, err := os.Lstat(filepath.Join(s.WorldDir, consoleSocket)); !os.IsNotExist(err) {
 			t.Error("console socket left behind", err)
 		}
+		checkReady(false)
 	}()
 	deadline := time.Now().Add(4 * time.Second)
 	for {
@@ -205,6 +216,9 @@ func TestLiveConsole(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
+	if runtime.GOOS != "windows" { // Windows may expose sockets as reparse points.
+		checkReady(true)
+	}
 	// Bypass the controller to verify that the wrapper also rejects malformed
 	// requests. The child checks the exact stream, including the final exit.
 	for _, invalid := range []string{"current admin Partial", "current admin A\nadmin B\n", "current exit\n"} {

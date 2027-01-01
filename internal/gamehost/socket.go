@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 )
@@ -22,6 +24,22 @@ const (
 func (h *Host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodGet && r.URL.Path == "/readiness" {
+		// The wrapper creates this socket at "Server started" and removes
+		// it before exit. Only send hints. The game probe confirms status.
+		ready := make(map[string]int64, len(h.servers))
+		for id, s := range h.servers {
+			info, err := os.Lstat(filepath.Join(s.config.WorldDir, consoleSocket))
+			switch {
+			case errors.Is(err, os.ErrNotExist):
+				ready[id] = 0
+			case err == nil && info.Mode()&os.ModeSocket != 0:
+				ready[id] = info.ModTime().UnixNano()
+			}
+		}
+		json.NewEncoder(w).Encode(ready)
+		return
+	}
 	if r.URL.Path == "/deployments" {
 		h.deployments(w, r)
 		return
@@ -81,6 +99,25 @@ func NewClient(socket string) Client {
 }
 
 var ErrUnavailable = errors.New("The Linux host is unavailable. Check its state before trying again.")
+
+// Readiness returns the current console socket timestamp per slot, or zero
+// for a closed socket. Omit inaccessible slots instead of guessing.
+func (c Client) Readiness(ctx context.Context) (map[string]int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://host/readiness", nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	var ready map[string]int64
+	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&ready) != nil {
+		return nil, ErrUnavailable
+	}
+	return ready, nil
+}
 
 func (c Client) Send(ctx context.Context, r Request) (Status, error) {
 	data, err := json.Marshal(r)
