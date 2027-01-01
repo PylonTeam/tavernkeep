@@ -62,6 +62,7 @@ func TestAdminHost(t *testing.T) {
 		{"unknown", "host.read", "{}"}, {id, "host.console", "{}"}, {id, "host.read", `{"port":1234}`},
 		{id, "host.start", "{}"}, {id, "host.stop", `{"world":"w","revision":"r"}`},
 		{id, "host.select", `{"revision":"r"}`}, {id, "host.generate", `{"revision":"r"}`},
+		{id, "host.delete", `{"revision":"r"}`},
 		{id, "host.read", "{}{}"}, {id, "host.read", strings.Repeat("x", 8192)},
 	} {
 		check(400, admin, webOrigin, x.id, x.action, x.payload)
@@ -97,15 +98,19 @@ func TestAdminHost(t *testing.T) {
 	if h.calls[5].Options.Name != "Adventure_1" || h.calls[5].Port != 7791 {
 		t.Fatal(h.calls[5])
 	}
+	if body = check(200, admin, webOrigin, id, "host.delete", `{"revision":"r","world":"w"}`); !strings.Contains(body, `"nextName":"Adventure_3"`) {
+		t.Fatal(body)
+	}
 	h.err = errors.New("changed")
 	check(409, admin, webOrigin, id, "host.select", `{"revision":"r","world":"w"}`)
+	check(409, admin, webOrigin, id, "host.delete", `{"revision":"r","world":"w"}`)
 	h.err = gamehost.ErrUnavailable
 	check(503, admin, webOrigin, id, "host.read", "{}")
 	if err := os.WriteFile(f.idsFile, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	check(403, admin, webOrigin, id, "host.generate", gen)
-	if len(h.calls) != 8 {
+	if len(h.calls) != 10 {
 		t.Fatal("revoked session reached host")
 	}
 }

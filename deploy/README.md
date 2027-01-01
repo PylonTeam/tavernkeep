@@ -108,13 +108,15 @@ controller uses `/usr/bin/systemctl` locally. No inbound control port is needed.
   the unit's cgroup cache. For host-specific limits, use per-instance
   systemd drop-ins. The supplied template does not cap CPU or memory.
   A running process is shown as online only after a fresh server probe.
-- Existing top-level worlds and versions in `PylonWorlds/world-*/` stay
-  available. The picker persists an opaque ID in `.pylon-world`. The game
+- New worlds are saved as `<name>.wld` and `<name>.twld` in the world
+  directory. An existing name is refused. Older worlds in
+  `PylonWorlds/world-*/` stay available. The picker persists an opaque ID in `.pylon-world`. The game
   holds an exclusive world directory lock through save and exit. Generation
   runs one job per host at a time with a 15-minute timeout. A verified
   `.wld` and `.twld` pair is published together. A controller restart cancels
-  unfinished generation. Older saves remain available. Monitor disk usage.
-- To restore a world, stop the game, pick the prior dated version, select
-  it and start. To retire the controller, stop all games first. Disabling
+  unfinished generation. Older saves remain until an admin deletes them in
+  **Host**, which also removes their `.bak` copies. The selected world
+  cannot be deleted. Monitor disk usage.
+- To go back to an older world, stop the game, select it and start. To retire the controller, stop all games first. Disabling
   the controller alone leaves running units active. Remove the socket
   setting and rule and point replacement launchers at the selected saves.

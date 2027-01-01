@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -281,6 +282,9 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		if err := s.apply(r, list); err != nil {
 			return Status{}, err
 		}
+		if r.Action == "host.delete" {
+			list = slices.DeleteFunc(list, func(w World) bool { return w.ID == r.World })
+		}
 		health = nil
 	}
 	result := Status{Health: health, Revision: s.revision, State: s.state, Selected: s.selected, Worlds: list, CanGenerate: s.config.AllowGeneration, Problem: s.problem}
@@ -311,7 +315,7 @@ func (s *instance) apply(r Request, list []World) error {
 		}
 		s.requestStop(r.Action == "host.restart")
 		return nil
-	case "host.start", "host.select", "host.generate":
+	case "host.start", "host.select", "host.delete", "host.generate":
 		if s.pending || (s.state != "stopped" && s.state != "crashed") {
 			return errors.New("Wait until the server has stopped.")
 		}
@@ -341,6 +345,24 @@ func (s *instance) apply(r Request, list []World) error {
 		}
 		return errors.New("That world is no longer available.")
 	}
+	if r.Action == "host.delete" {
+		defer release()
+		if r.World == s.selected {
+			return errors.New("Select another world before deleting this one.")
+		}
+		for _, w := range list {
+			if r.World == w.ID {
+				if err := deleteWorld(w); err != nil {
+					log.Printf("%s: delete world %q: %v", s.config.ID, w.Name, err)
+					return errors.New("Could not delete the world.")
+				}
+				log.Printf("%s: deleted world %q", s.config.ID, w.Name)
+				s.revision = rand.Text()
+				return nil
+			}
+		}
+		return errors.New("That world is no longer available.")
+	}
 	if !s.config.AllowGeneration || r.Options == nil {
 		release()
 		return errors.New("World generation is not configured for this server.")
@@ -352,6 +374,10 @@ func (s *instance) apply(r Request, list []World) error {
 	if (gameMode(s.config.ID) == "adventure") != (r.Options.Size == "atlas") {
 		release()
 		return errors.New("The world size no longer matches the assigned package. Refresh and try again.")
+	}
+	if slices.ContainsFunc(list, func(w World) bool { return w.Name == r.Options.Name }) {
+		release()
+		return errors.New("A world with this name already exists. Choose another name.")
 	}
 	select {
 	case s.host.generating <- struct{}{}:

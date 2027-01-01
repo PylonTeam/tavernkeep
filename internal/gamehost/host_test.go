@@ -168,7 +168,7 @@ func TestLifecycle(t *testing.T) {
 func TestGenerationAndRollback(t *testing.T) {
 	h, s := fixture(t)
 	st := waitFor(t, h, s, "stopped")
-	opts := &worldgen.Options{Name: "First", Size: "medium", Difficulty: "expert", Evil: "random"}
+	opts := &worldgen.Options{Name: "Third", Size: "medium", Difficulty: "expert", Evil: "random"}
 	r := s.request("generate", st)
 	r.Options = opts
 	bad := *opts
@@ -176,6 +176,10 @@ func TestGenerationAndRollback(t *testing.T) {
 	r.Options = &bad
 	if _, err := h.Apply(r); err == nil {
 		t.Fatal("accepted unsafe name")
+	}
+	bad.Name = "First"
+	if _, err := h.Apply(r); err == nil {
+		t.Fatal("accepted the name of an existing world")
 	}
 	r.Options = opts
 	ready := make(chan struct{})
@@ -221,6 +225,12 @@ func TestGenerationAndRollback(t *testing.T) {
 		if string(b) != "original" {
 			t.Fatal("lost original", ext)
 		}
+		if b, _ := os.ReadFile(filepath.Join(s.WorldDir, "Third"+ext)); string(b) != "new" {
+			t.Fatal("world not saved under its own name", ext)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(s.WorldDir, ".creating-*")); len(left) != 0 {
+		t.Fatal("kept temporary files", left)
 	}
 	back := s.request("select", next)
 	back.World = st.Selected
@@ -228,11 +238,62 @@ func TestGenerationAndRollback(t *testing.T) {
 	h.generate = func(context.Context, string, worldgen.Options, worldgen.Host, string, func(worldgen.Progress)) error {
 		return errors.New("test generation failure")
 	}
+	opts.Name = "Fourth"
 	r.Revision = restored.Revision
 	require(t, h, r)
 	failed := waitFor(t, h, s, "stopped")
 	if failed.Selected != st.Selected || failed.Problem == "" || len(failed.Worlds) != 3 || failed.Generation != nil {
 		t.Fatal(failed)
+	}
+}
+
+func TestDeleteWorld(t *testing.T) {
+	h, s := fixture(t)
+	old := filepath.Join(s.WorldDir, generated, "world-OLD")
+	if err := os.MkdirAll(old, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(old, "Old.wld"), filepath.Join(old, "Old.twld"), filepath.Join(s.WorldDir, "Second world.wld.bak")} {
+		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := waitFor(t, h, s, "stopped")
+	for _, id := range []string{st.Selected, "First.wld", ""} {
+		r := s.request("delete", st)
+		r.World = id
+		if _, err := h.Apply(r); err == nil {
+			t.Fatalf("deleted %q", id)
+		}
+	}
+	for _, w := range st.Worlds {
+		if w.ID == st.Selected {
+			continue
+		}
+		r := s.request("delete", st)
+		r.World = w.ID
+		next := require(t, h, r)
+		if len(next.Worlds) != len(st.Worlds)-1 || next.Selected != st.Selected || next.Revision == st.Revision {
+			t.Fatal(next)
+		}
+		if _, err := h.Apply(r); err == nil {
+			t.Fatal("stale delete")
+		}
+		st = next
+	}
+	left, err := os.ReadDir(s.WorldDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range left {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, ","); got != "First.twld,First.wld,First.wld.bak,PylonWorlds,hidden.txt" {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("kept the empty world folder")
 	}
 }
 

@@ -150,6 +150,7 @@ func TestAdventureGenerationKeepsFullHostingPack(t *testing.T) {
 		t.Fatal(err)
 	}
 	source = ""
+	r.Options.Name = "Adventure_206"
 	r.Revision = next.Revision
 	require(t, h, r)
 	h.jobs.Wait()

@@ -17,7 +17,7 @@ import (
 	"resin/tavernkeep/internal/worldgen"
 )
 
-const generated = "PylonWorlds"
+const generated = "PylonWorlds" // Worlds made before they were saved under their own name.
 const selection = ".pylon-world"
 
 // Include pre-migration saves when the API first reserves a number.
@@ -107,6 +107,20 @@ func (s *instance) selectWorld(w World) error {
 	return nil
 }
 
+// Remove a world for good, including the .bak copies tModLoader keeps beside it.
+func deleteWorld(w World) error {
+	base := strings.TrimSuffix(w.file, ".wld")
+	for _, ext := range []string{".wld", ".twld", ".wld.bak", ".twld.bak", ".wld.bak2", ".twld.bak2"} {
+		if err := os.Remove(base + ext); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	if dir := filepath.Dir(w.file); filepath.Base(filepath.Dir(dir)) == generated {
+		os.Remove(dir) // Only succeeds once it is empty.
+	}
+	return nil
+}
+
 func (s *instance) store(key, value string) error {
 	dir := s.config.WorldDir
 	tmp := filepath.Join(dir, key+"-"+rand.Text())
@@ -121,18 +135,8 @@ func (s *instance) store(key, value string) error {
 }
 
 func (s *instance) generate(options worldgen.Options) error {
-	root := filepath.Join(s.config.WorldDir, generated)
-	if err := os.MkdirAll(root, 0770); err != nil {
-		return err
-	}
-	if info, err := os.Lstat(root); err != nil || !info.IsDir() {
-		return fmt.Errorf("unsafe world directory")
-	}
-	// Children inherit pylon-worlds from the shared setgid world directory.
-	if err := os.Chmod(root, os.ModeSetgid|0770); err != nil {
-		return err
-	}
-	stage, err := os.MkdirTemp(root, ".creating-")
+	// The files inherit pylon-worlds from the shared setgid world directory.
+	stage, err := os.MkdirTemp(s.config.WorldDir, ".creating-")
 	if err != nil {
 		return err
 	}
@@ -170,14 +174,17 @@ func (s *instance) generate(options worldgen.Options) error {
 			return err
 		}
 	}
-	if err := os.Chmod(stage, os.ModeSetgid|0770); err != nil {
+	// A link never replaces an existing save. The picker only lists a .wld,
+	// so its sidecar goes first.
+	source, target := filepath.Join(stage, options.Name), filepath.Join(s.config.WorldDir, options.Name)
+	if err := os.Link(source+".twld", target+".twld"); err != nil {
 		return err
 	}
-	target := filepath.Join(root, "world-"+rand.Text())
-	if err := os.Rename(stage, target); err != nil {
+	if err := os.Link(source+".wld", target+".wld"); err != nil {
+		os.Remove(target + ".twld")
 		return err
 	}
-	// Keep the new version even if updating the selection file fails.
+	// Keep the new world even if updating the selection file fails.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list, err = worlds(s.config.WorldDir)
@@ -185,7 +192,7 @@ func (s *instance) generate(options worldgen.Options) error {
 		return err
 	}
 	for _, w := range list {
-		if filepath.Dir(w.file) == target {
+		if w.file == target+".wld" {
 			return s.selectWorld(w)
 		}
 	}

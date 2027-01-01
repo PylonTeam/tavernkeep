@@ -97,6 +97,7 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 			c.AbortWithStatus(http.StatusBadRequest)
 			return
 		}
+		needsWorld := cmd.Action == "host.select" || cmd.Action == "host.delete"
 		switch cmd.Action {
 		case "host.read":
 		case "host.info":
@@ -104,8 +105,8 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}
-		case "host.start", "host.stop", "host.restart", "host.select", "host.generate":
-			if cmd.Revision == "" || (cmd.Action == "host.select") != (cmd.World != "") || (cmd.Action == "host.generate") != (cmd.Options != nil) {
+		case "host.start", "host.stop", "host.restart", "host.select", "host.delete", "host.generate":
+			if cmd.Revision == "" || needsWorld != (cmd.World != "") || (cmd.Action == "host.generate") != (cmd.Options != nil) {
 				c.AbortWithStatus(http.StatusBadRequest)
 				return
 			}
@@ -150,7 +151,7 @@ func registerServerHost(r *gin.Engine, auth *webAuth, host hostClient) {
 		}
 		// The creation form is hidden during generation. Avoid counting all
 		// Adventure matches again for every progress sample.
-		if adventure && status.State != "generating" && (cmd.Action == "host.read" || cmd.Action == "host.select") {
+		if adventure && status.State != "generating" && (cmd.Action == "host.read" || needsWorld) {
 			nextName, err = adventureName(req.Context(), auth.db, status.AdventureFloor, false)
 			if err != nil {
 				c.JSON(503, gin.H{"error": "Could not read the Adventure match count."})
