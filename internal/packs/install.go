@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"resin/tavernkeep/internal/worldgen"
@@ -207,6 +208,12 @@ func backupChanges(dir string, changes []change) error {
 // before replacing any file, retain changed originals, and undo partial writes
 // on error. Unrelated instance files (including worlds and SSC) are untouched.
 func InstallVerified(packDir, saveDir, backupDir, id, world string) error {
+	return InstallRelease(packDir, saveDir, backupDir, id, world, Manifest{})
+}
+
+// InstallRelease also retires files owned by the last installed release.
+// Never infer ownership from a directory listing or a mod name prefix.
+func InstallRelease(packDir, saveDir, backupDir, id, world string, previous Manifest) error {
 	files, err := verified(packDir, id)
 	if err != nil {
 		return err
@@ -232,7 +239,20 @@ func InstallVerified(packDir, saveDir, backupDir, id, world string) error {
 	}
 	var changes []change
 	total := 0
+	retire := make(map[string]string)
+	for _, name := range previous.Configs {
+		if ValidConfigName(name) {
+			retire[strings.ToLower("ModConfigs/"+name)] = "ModConfigs/" + name
+		}
+	}
+	for _, mod := range slices.Concat(previous.Mods, previous.Disabled) {
+		if ValidUpload(mod.Name + ".tmod") {
+			path := "Mods/" + mod.Name + ".tmod"
+			retire[strings.ToLower(path)] = path
+		}
+	}
 	for _, f := range files {
+		delete(retire, strings.ToLower(f.path))
 		if f.path == "ModConfigs/AtlasGen_WorldConfig.json" && world != "" {
 			f.data, err = worldgen.ForSelectedWorld(world, f.data)
 			if err != nil {
@@ -266,7 +286,24 @@ func InstallVerified(packDir, saveDir, backupDir, id, world string) error {
 	// A rollback to a smaller package must not leave managed mods from a
 	// later release visible to tML. Unmanaged files are left untouched.
 	for path, target := range links {
+		delete(retire, strings.ToLower(path))
 		changes = append(changes, change{path: path, before: slotFile{link: target}})
+	}
+	// Configs and non-linked mods are writable copies. Include their local
+	// contents in the same backup and undo plan as the replacements.
+	for _, path := range retire {
+		data, err := readFile(root, path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		total += len(data)
+		if total > maxPack {
+			return errors.New("previous pack exceeds 256 MiB")
+		}
+		changes = append(changes, change{path: path, before: slotFile{data: data}})
 	}
 	if len(changes) == 0 {
 		return nil

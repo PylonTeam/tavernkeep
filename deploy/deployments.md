@@ -125,5 +125,8 @@ on its next write.
 
 Restoring #17 while #20 is active creates #21 with the exact contents
 of #17. Both numbers refer to the same verified files. This restores mods,
-configs and the enabled list. Worlds and player data stay as they are.
+configs and the enabled list. On the next launch, the installer backs up
+and removes files unique to the previous installed manifest, including
+configs added after #17. Unmanaged files, worlds and player data stay as
+they are.
 Keep an independent backup if you need a release beyond the last 20.

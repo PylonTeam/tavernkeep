@@ -167,7 +167,15 @@ func installAssigned(root string, cfg Server, world string) error {
 	}
 	save := filepath.Dir(cfg.WorldDir)
 	backup := filepath.Join(save, ".pylon-backups", time.Now().UTC().Format("20060102T150405Z")+"-"+rand.Text())
-	if err = packs.InstallVerified(dir, save, backup, id, world); err != nil {
+	// Only the controller-owned manifest identifies files we can retire.
+	// A missing previous release must not prevent a recovery install.
+	var previous packs.Manifest
+	if old, err := installedID(save); err == nil && old != "" && old != id {
+		if m, err := manifest(filepath.Join(root, ServerMode(cfg.ID)), old); err == nil {
+			previous = m
+		}
+	}
+	if err = packs.InstallRelease(dir, save, backup, id, world, previous); err != nil {
 		return err
 	}
 	return replaceFile(filepath.Join(save, installedFile), []byte(id+"\n"))

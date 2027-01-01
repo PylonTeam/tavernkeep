@@ -1,6 +1,7 @@
 package gamehost
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -128,6 +129,91 @@ func TestRestoreNumberedRelease(t *testing.T) {
 	}
 	if current := releaseOverview(t, client); current.ReleaseNumber != 4 || len(current.Releases) != 4 {
 		t.Fatal("numbering was not persisted", current)
+	}
+}
+
+func TestRestoreInstallsExactPackOnNextLaunch(t *testing.T) {
+	cfg, _, units, client := deploymentFixture(t)
+	base, next := twoReleases(t, client)
+	one, two := cfg.Servers[0], cfg.Servers[1]
+	save := filepath.Dir(one.WorldDir)
+	if err := os.Mkdir(filepath.Join(save, "Players"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	files := []string{"Players/test.plr", "Worlds/Adventure_203.wld", "Worlds/Adventure_203.twld"}
+	for _, file := range files {
+		if err := os.WriteFile(filepath.Join(save, file), []byte(file), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prepare := func(s Server) {
+		t.Helper()
+		if err := PreparePack(cfg, s.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(s Server, id string) {
+		t.Helper()
+		// Linux slots link immutable mods, but copy enabled.json and configs.
+		dir := releaseDir(filepath.Join(cfg.PackRoot, "adventure"), id)
+		for _, sub := range []string{"Mods", "ModConfigs"} {
+			entries, err := os.ReadDir(filepath.Join(dir, sub))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range entries {
+				path := filepath.Join(sub, entry.Name())
+				want, err := os.ReadFile(filepath.Join(dir, path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got, err := os.ReadFile(filepath.Join(filepath.Dir(s.WorldDir), path)); err != nil || !bytes.Equal(got, want) {
+					t.Fatalf("%s: unexpected %s: %v", s.ID, path, err)
+				}
+			}
+		}
+	}
+	prepare(one)
+	prepare(two)
+	local := filepath.Join(save, "ModConfigs", "Tool_Local.json")
+	if err := os.WriteFile(local, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rollback := releaseRequest(t, client, 200, "restore", next.Revision, 1, nil)
+	check(one, next.Active.ID)
+	const settings = `{"local":true}`
+	if err := os.WriteFile(filepath.Join(save, "ModConfigs", "Tool_Options.json"), []byte(settings), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepare(one)
+	check(one, base.Active.ID)
+	check(two, next.Active.ID)
+	for _, path := range []string{"Mods/Tool.tmod", "ModConfigs/Tool_Options.json"} {
+		if _, err := os.Lstat(filepath.Join(save, path)); !os.IsNotExist(err) {
+			t.Fatalf("left a file from release #2: %s (%v)", path, err)
+		}
+	}
+	backups, err := filepath.Glob(filepath.Join(save, ".pylon-backups", "*", "ModConfigs", "Tool_Options.json"))
+	if err != nil || len(backups) != 1 {
+		t.Fatal(backups, err)
+	}
+	if data, err := os.ReadFile(backups[0]); err != nil || string(data) != settings {
+		t.Fatal("local settings were not backed up", err)
+	}
+	forward := releaseRequest(t, client, 200, "restore", rollback.Revision, 2, nil)
+	if forward.ReleaseNumber != 4 || forward.Releases[0].RestoredFrom != 2 || units.operations() != "" {
+		t.Fatal("restoring forward changed numbering or controlled a server")
+	}
+	check(one, base.Active.ID)
+	prepare(one)
+	check(one, next.Active.ID)
+	if data, err := os.ReadFile(local); err != nil || string(data) != "{}" {
+		t.Fatal("unmanaged config changed", err)
+	}
+	for _, file := range files {
+		if data, err := os.ReadFile(filepath.Join(save, file)); err != nil || string(data) != file {
+			t.Fatalf("restore changed %s: %v", file, err)
+		}
 	}
 }
 
