@@ -53,20 +53,70 @@ type replayLook struct {
 	SpiritAnimal    string   `json:"spiritAnimal,omitempty"`
 }
 
+// Attacks are sampled relative to the owning frame. Keep them out of the
+// appearance dictionary, which can be referenced long after a swing ends.
+type replayAttack struct {
+	Item       int     `json:"item"`
+	OffsetMS   int     `json:"offsetMs"`
+	DurationMS int     `json:"durationMs"`
+	Direction  int     `json:"direction"`
+	Angle      float64 `json:"angle"`
+	Style      string  `json:"style"`
+}
+
+type replayAttacks []replayAttack
+
+// An invalid optional pose should not cost the rest of the match. Limit
+// decoding as well as storage, and never copy unknown fields into a replay.
+func (a *replayAttacks) UnmarshalJSON(b []byte) error {
+	*a = nil
+	d := json.NewDecoder(bytes.NewReader(b))
+	if t, err := d.Token(); err != nil || t != json.Delim('[') {
+		return nil
+	}
+	last := -3000
+	for i := 0; i < 16 && d.More(); i++ {
+		// Angle and offset are the only fields for which zero is valid.
+		var event struct {
+			replayAttack
+			Angle  *float64 `json:"angle"`
+			Offset *int     `json:"offsetMs"`
+		}
+		if d.Decode(&event) != nil || event.Angle == nil || event.Offset == nil {
+			continue
+		}
+		e := event.replayAttack
+		e.Angle, e.OffsetMS = *event.Angle, *event.Offset
+		if e.Item < 1 || e.Item > 65535 || e.OffsetMS < last || e.OffsetMS > 0 ||
+			e.DurationMS < 1 || e.DurationMS > 3000 || (e.Direction != 1 && e.Direction != -1) ||
+			e.Angle < -3.142 || e.Angle > 3.142 {
+			continue
+		}
+		switch e.Style {
+		case "swing", "thrust", "shoot", "hold":
+			*a = append(*a, e)
+			last = e.OffsetMS
+		}
+	}
+	return nil
+}
+
 // Allowlist fields even inside the arrays. Chat and extra fields in the
 // uploaded game state (including future ones) must not enter the archive.
 type replaySnapshot struct {
 	Players []struct {
-		Name    string      `json:"name"`
-		SteamID string      `json:"steamId,omitempty"`
-		Look    *replayLook `json:"look,omitempty"`
-		LookRef int         `json:"lookRef,omitempty"`
-		Team    uint8       `json:"team"`
-		X       float64     `json:"x"`
-		Y       float64     `json:"y"`
-		Life    int         `json:"life"`
-		MaxLife int         `json:"maxLife"`
-		Dead    bool        `json:"dead"`
+		Name    string        `json:"name"`
+		SteamID string        `json:"steamId,omitempty"`
+		Look    *replayLook   `json:"look,omitempty"`
+		LookRef int           `json:"lookRef,omitempty"`
+		Team    uint8         `json:"team"`
+		X       float64       `json:"x"`
+		Y       float64       `json:"y"`
+		Life    int           `json:"life"`
+		MaxLife int           `json:"maxLife"`
+		Dead    bool          `json:"dead"`
+		Motion  string        `json:"motion,omitempty"`
+		Attacks replayAttacks `json:"attacks,omitempty"`
 	} `json:"players"`
 	Markers []struct {
 		Kind string  `json:"kind"`
@@ -222,6 +272,11 @@ func (r *mapRecording) checkpoint(world replayWorld, at int64) ([]byte, bool) {
 func (r *mapRecording) recordLooks(frame *replayFrame) {
 	for i := range frame.Players {
 		p := &frame.Players[i]
+		switch p.Motion {
+		case "run", "jump", "idle":
+		default:
+			p.Motion = ""
+		}
 		p.LookRef = 0
 		if p.Look == nil {
 			continue
@@ -301,7 +356,10 @@ func (store *replayStore) finish(host OfficialIdentity, token string, start, end
 	}
 
 	// Hold the last observed state up to the exact reported end, without
-	// replaying the last batch of changed tiles a second time.
+	// rebasing old attacks onto a new timestamp or applying tiles twice.
+	for i := range rec.last.Players {
+		rec.last.Players[i].Attacks = nil
+	}
 	if (rec.frames == 1 || rec.lastAt < to) && !rec.writeFrame(replayFrame{replaySnapshot: rec.last}, to) {
 		return nil
 	}

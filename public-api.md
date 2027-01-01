@@ -362,6 +362,17 @@ The first frame is stamped at zero. The last observed state is held until
 the final frame at `durationMs`, without repeating its tile edits.
 Chat, inventory, logs and admin commands are excluded.
 
+Live and recorded players can include `motion` (`idle`, `run` or `jump`) and
+`attacks` independently of `look`. Each sample carries up to 16 recent
+weapon uses in start order. An entry contains `item` (1–65535), `style`
+(`swing`, `thrust`, `shoot` or `hold`), `direction` (−1 or 1), `angle`
+(radians from right, positive downward, −3.142 to 3.142), `offsetMs`
+(−3000 to 0) and `durationMs` (1–3000). Add the offset to frame `at` to
+find the start on the live or replay clock. A later observation can
+shorten a swing or extend a channel. Overlapping snapshots of the same
+use describe a single animation. The synthetic final frame adds no uses.
+Older samples without these fields retain their standing pose.
+
 Parts normally cover 15 minutes. A world replacement or size threshold
 starts a new part early. Limits are 40 MiB JSON and 16 MiB gzip per part,
 64 parts, 50,000 incoming frames, 24 hours and 160 MiB compressed capture.

@@ -142,6 +142,82 @@ func TestRecordMapReplay(t *testing.T) {
 	}
 }
 
+func TestMapReplayWeaponTiming(t *testing.T) {
+	host := OfficialIdentity{Fingerprint: "duel"}
+	store := replayStore{active: map[mapReplayKey]*mapRecording{}}
+	s := &liveServer{updated: make(chan struct{})}
+	start := time.Unix(10000, 0)
+	s.replaceWorld(make([]byte, 8), nil)
+	for i := range 4 {
+		if i == 2 {
+			s.replaceWorld(make([]byte, 8), nil)
+		}
+		body := fmt.Sprintf(sampleMapState, start.UnixMilli()+int64(i*500))
+		if i != 0 {
+			uses := `"motion":"jump","attacks":[{"item":65,"style":"swing","angle":0,"direction":1,"durationMs":125,"offsetMs":-450,"inventory":"private"},{"item":98,"style":"shoot","angle":-2.85,"direction":-1,"durationMs":300,"offsetMs":-75}],`
+			body = strings.Replace(body, `"life":`, uses+`"life":`, 1)
+		}
+		u := liveUpdate{State: json.RawMessage(body)}
+		if s.apply(u) != 204 {
+			t.Fatal("update rejected")
+		}
+		store.capture(host, sampleReplayToken, i == 0, s, u)
+	}
+	m := store.finish(host, sampleReplayToken, start, start.Add(2*time.Second))
+	if m == nil || len(m.parts) != 2 {
+		t.Fatal("missing part boundary")
+	}
+	for i := range m.parts {
+		data, err := m.encode(i)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames := decodeReplay(t, data).Frames
+		if len(frames) != 2+i {
+			t.Fatal("unexpected frame count", len(frames))
+		}
+		for j, f := range frames {
+			p := f.Players[0]
+			if (j == 0) != (p.Look != nil) || j != 0 && p.LookRef != 1 {
+				t.Fatal("pose changed look dictionary")
+			}
+			if f.At == 0 || f.At == 2000 {
+				if len(p.Attacks) != 0 {
+					t.Fatal("legacy or synthetic frame repeated an attack")
+				}
+				continue
+			}
+			if p.Motion != "jump" || len(p.Attacks) != 2 ||
+				p.Attacks[0] != (replayAttack{65, -450, 125, 1, 0, "swing"}) ||
+				p.Attacks[1] != (replayAttack{98, -75, 300, -1, -2.85, "shoot"}) {
+				t.Fatalf("bad poses at %d: %+v", f.At, p)
+			}
+		}
+	}
+}
+
+func TestMapReplayLimitsOptionalAttacks(t *testing.T) {
+	const use = `{"item":65,"style":"thrust","angle":0,"direction":1,"durationMs":125,"offsetMs":0}`
+	for _, bad := range []string{`"item":0`, `"item":65536`, `"style":"private"`, `"angle":-4`, `"angle":null`, `"direction":2`, `"durationMs":3001`, `"durationMs":0`, `"offsetMs":1`, `"offsetMs":-3001`, `"offsetMs":"later"`} {
+		var fields map[string]any
+		if err := json.Unmarshal([]byte(use), &fields); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte("{"+bad+"}"), &fields); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(fields)
+		var got replayAttacks
+		if err := json.Unmarshal([]byte("["+string(raw)+","+use+"]"), &got); err != nil || len(got) != 1 || got[0].Item != 65 {
+			t.Fatal(bad, got, err)
+		}
+	}
+	var got replayAttacks
+	if err := json.Unmarshal([]byte("["+strings.Repeat(use+",", 20)+use+"]"), &got); err != nil || len(got) != 16 {
+		t.Fatal(err, len(got))
+	}
+}
+
 func TestMapReplayRejectsMismatchedWorld(t *testing.T) {
 	host := OfficialIdentity{Fingerprint: "fixture"}
 	start := time.Unix(100, 0)
