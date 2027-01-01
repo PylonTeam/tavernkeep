@@ -232,7 +232,7 @@ func main() {
 				HTTPHeaders: &sentry.HeaderCollectionConfig{
 					Request: &sentry.KeyValueCollectionBehavior{
 						Mode:  sentry.CollectionDenyList,
-						Terms: []string{"Ticket", "Official-Identity-Subject", "Official-Identity-Fingerprint"},
+						Terms: []string{"Authorization", "Ticket", "Official-Identity-Subject", "Official-Identity-Fingerprint"},
 					},
 				},
 			},

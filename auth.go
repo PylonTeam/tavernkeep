@@ -3,11 +3,13 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	sentrygin "github.com/getsentry/sentry-go/gin"
 
@@ -19,6 +21,8 @@ type OfficialIdentity struct {
 	Subject     string
 	Fingerprint string
 }
+
+var steamAuthClient = &http.Client{Timeout: 10 * time.Second}
 
 func steamAuthTicketHandler(c *gin.Context) {
 	ticket, hasTicket := c.Request.Header["Ticket"]
@@ -43,8 +47,13 @@ func steamAuthTicketHandler(c *gin.Context) {
 	q.Add("identity", "api.tpvpa.terraria.sh")
 	authUserTicketUrl.RawQuery = q.Encode()
 
-	res, err := http.Get(authUserTicketUrl.String())
+	res, err := steamAuthClient.Get(authUserTicketUrl.String())
 	if err != nil {
+		// url.Error quotes the request URL, which holds the API key and the ticket.
+		var request *url.Error
+		if errors.As(err, &request) {
+			err = request.Err
+		}
 		err = fmt.Errorf("%w: failed to make authentication request to Steam: %w", ErrNoSteamAuth, err)
 		c.Error(err)
 		abortStatusError(c, http.StatusServiceUnavailable, err)
