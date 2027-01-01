@@ -14,13 +14,13 @@ pylon help select
 
 - `status` shows the live world while running and the selected save while stopped. A dash means unavailable. Counts are cached, so always assume someone may be connected.
 - `status duels-1` also shows the save ID. When the live world differs from the launch save, both names appear. Duels can launch from `duelstest2` and load `Arenas` for play.
-- `worlds` marks the selected launch save with `*`. Different saves can share the same name. The displayed ID identifies the save. Tab completes server IDs and world IDs in Bash.
+- `worlds` marks the selected launch save with `*`. Older saves can share a name. The displayed ID tells them apart. Tab completes server IDs and world names in Bash, or the ID when a name is shared or contains spaces.
 - Logs come from the individual game's systemd journal. The line limit applies before filtering common config, private and polling messages. Treat log output as private. Ctrl-C ends follow mode.
 - Status uses a table in a terminal and stacks fields in narrow windows. Pipes and files get plain text. Set `NO_COLOR=1` for a monochrome table. Reload Bash suggestions with `source <(pylon completion bash)`.
 
 ## Operate
 
-`pylon select <server> <world-id>` selects an existing save on a stopped server. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`. Leave `world` and `port` commented there.
+`pylon select <server> <world>` selects an existing save on a stopped server, such as `pylon select adventure-1 Adventure_208`. Use the ID when several saves share the name. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`. Leave `world` and `port` commented there.
 
 `pylon generate <server> <name>` creates an Adventure world on a stopped server, then selects it. Existing worlds are kept. The size comes from the assigned AtlasGen config. Defaults are Classic, random evil and a random seed:
 

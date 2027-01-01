@@ -1,7 +1,7 @@
 package cli
 
 // Bash 4+ loads this file on demand. Only the two dynamic completions need
-// the CLI, and both use the dedicated one-ID-per-line read interface.
+// the CLI, and both use the dedicated one-value-per-line read interface.
 const bashCompletion = `# bash completion for pylon
 _pylon() {
     local cur=${COMP_WORDS[COMP_CWORD]} i=1 cmd id option item
@@ -53,7 +53,7 @@ _pylon() {
             select)
                 (( remaining == 2 )) || return 0
                 while IFS= read -r item; do
-                    if [[ $item =~ ^[0-9a-f]{8,64}$ ]]; then choices+=("$item"); fi
+                    if [[ $item =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]]; then choices+=("$item"); fi
                 done < <(pylon "${global[@]}" __complete "$id" 2>/dev/null) ;;
             generate)
                 (( remaining > 2 )) || return 0

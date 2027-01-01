@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -250,6 +251,9 @@ func worldIDs(st gamehost.Status) map[string]string {
 	return ids
 }
 
+// Tab only inserts names that need no shell quoting.
+var plainName = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+
 func (a app) worlds(st gamehost.Status, complete bool) error {
 	if st.Problem != "" && !complete {
 		fmt.Fprintln(a.errOut, clean(st.Problem))
@@ -266,6 +270,9 @@ func (a app) worlds(st gamehost.Status, complete bool) error {
 	for _, w := range st.Worlds {
 		id := ids[w.ID]
 		if complete {
+			if _, err := resolveWorld(st.Worlds, w.Name); err == nil && plainName.MatchString(w.Name) {
+				id = w.Name
+			}
 			fmt.Fprintln(a.out, id)
 			continue
 		}

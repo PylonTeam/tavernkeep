@@ -5,32 +5,32 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"resin/tavernkeep/internal/gamehost"
 )
 
-var worldID = regexp.MustCompile("^[0-9a-f]{8,64}$")
-
-func resolveWorld(worlds []gamehost.World, prefix string) (gamehost.World, error) {
-	var match gamehost.World
-	if !worldID.MatchString(prefix) {
-		return match, errors.New("use a world ID from pylon worlds (at least 8 hex digits)")
-	}
+// A world is its exact name, or an ID prefix when several saves share a name.
+func resolveWorld(worlds []gamehost.World, key string) (gamehost.World, error) {
+	var named, found []gamehost.World
 	for _, w := range worlds {
-		if strings.HasPrefix(w.ID, prefix) {
-			if match.ID != "" {
-				return gamehost.World{}, errors.New("ambiguous world ID, use a longer prefix")
-			}
-			match = w
+		if w.Name == key {
+			named = append(named, w)
+		} else if len(key) >= 8 && strings.HasPrefix(w.ID, key) {
+			found = append(found, w)
 		}
 	}
-	if match.ID == "" {
-		return match, errors.New("unknown world ID, check pylon worlds")
+	if len(named) > 0 {
+		found = named
 	}
-	return match, nil
+	switch len(found) {
+	case 0:
+		return gamehost.World{}, errors.New("unknown world, check pylon worlds")
+	case 1:
+		return found[0], nil
+	}
+	return gamehost.World{}, errors.New("several worlds match, use a full ID from pylon worlds")
 }
 
 func (a app) change(ctx context.Context, s server, cmd, world string, yes bool) error {

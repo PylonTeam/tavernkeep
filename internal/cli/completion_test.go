@@ -21,7 +21,7 @@ pylon() {
     if [[ $# == 1 && $1 == __complete ]]; then
         printf '%s\n' adventure-1 adventure-2 duels-1 'not an id' '$(echo oops)'
     elif [[ $# == 2 && $1 == __complete && $2 == adventure-1 ]]; then
-        printf '%s\n' "$world" abcdef012345
+        printf '%s\n' "$world" abcdef012345 Adventure_208
     elif [[ $# == 6 && $1 == --config && $2 == 'host config' && $3 == --socket &&
             $4 == '/tmp/host.sock' && $5 == __complete && $6 == adventure-1 ]]; then
         printf '%s\n' "$world" "$world" 'untrusted text' '$(echo oops)'
@@ -58,6 +58,7 @@ for cmd in status start stop restart worlds select generate logs; do
 done
 check "$world" select adventure-1 0
 check 'abcdef012345' select adventure-1 a
+check 'Adventure_208' select adventure-1 Adv
 check "$world" --config 'host config' --socket /tmp/host.sock select adventure-1 012
 check 'status start stop restart logs worlds select generate help' --config 'host config' --socket /tmp/host.sock ''
 check '' select --bad ''

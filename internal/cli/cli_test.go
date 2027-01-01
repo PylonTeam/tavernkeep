@@ -143,25 +143,27 @@ func TestConfirmationAndLostWrite(t *testing.T) {
 func TestWorldSelectionAndCompletion(t *testing.T) {
 	id := strings.Repeat("a", 64)
 	other := id[:12] + strings.Repeat("b", 52)
-	worlds := []gamehost.World{{ID: id, Name: "Same"}, {ID: other, Name: "Same"}}
+	named, spaced := strings.Repeat("c", 64), strings.Repeat("d", 64)
+	worlds := []gamehost.World{{ID: id, Name: "Same"}, {ID: other, Name: "Same"}, {ID: named, Name: "Adventure_208"}, {ID: spaced, Name: "Old World"}}
 	var out strings.Builder
 	st := gamehost.Status{State: "stopped", Revision: "v1", Selected: id, Worlds: worlds}
 	a := app{out: &out, errOut: io.Discard}
-	if err := a.worlds(st, true); err != nil || out.String() != id+"\n"+other+"\n" {
+	if err := a.worlds(st, true); err != nil || out.String() != id+"\n"+other+"\nAdventure_208\n"+spaced[:12]+"\n" {
 		t.Fatalf("ambiguous completion: %q, %v", out.String(), err)
 	}
 	var writes int
+	want := other
 	a.send = func(_ context.Context, r gamehost.Request) (gamehost.Status, error) {
 		if r.Action != "host.read" {
 			writes++
-			if r.Action != "host.select" || r.World != other || r.Revision != "v1" {
+			if r.Action != "host.select" || r.World != want || r.Revision != "v1" {
 				t.Fatalf("bad selection %+v", r)
 			}
 			st.Selected = r.World
 		}
 		return st, nil
 	}
-	for _, bad := range []string{id[:7], id[:12], "Same", "../world"} {
+	for _, bad := range []string{"", id[:7], id[:12], "Same", "adventure_208", "../world"} {
 		if err := a.change(t.Context(), game, "select", bad, false); err == nil || writes != 0 {
 			t.Fatalf("accepted %q", bad)
 		}
@@ -169,6 +171,13 @@ func TestWorldSelectionAndCompletion(t *testing.T) {
 	if err := a.change(t.Context(), game, "select", other[:13], false); err != nil || writes != 1 {
 		t.Errorf("unique selection: %v", err)
 	}
+	for key, world := range map[string]string{"Adventure_208": named, "Old World": spaced} {
+		want, writes = world, 0
+		if err := a.change(t.Context(), game, "select", key, false); err != nil || writes != 1 {
+			t.Errorf("select %q: %v", key, err)
+		}
+	}
+	writes = 1
 	st.State = "running"
 	for _, cmd := range []string{"select", "start"} {
 		if err := a.change(t.Context(), game, cmd, id, false); err == nil || writes != 1 {

@@ -148,7 +148,7 @@ def smoke(binary, root, socket, controller):
     output = run("worlds", GAME)
     assert "Adventure_205" in output and "Adventure_206" in output, output
     assert run("__complete").splitlines() == sorted(PORTS)
-    assert run("__complete", GAME).splitlines() == [FIRST[:12], SECOND[:12]]
+    assert run("__complete", GAME).splitlines() == ["Adventure_205", "Adventure_206"]
     help_text = run("help")
     assert help_text == run("--help") and len(help_text.splitlines()) == 8 and "--" not in help_text
     assert "start" in run("start", "--help") and not controller.calls
@@ -166,6 +166,9 @@ def smoke(binary, root, socket, controller):
     assert "Placing trees" in output and "Created  Adventure_207" in output, output
     run("select", GAME, SECOND[:12], write="select", world=SECOND)
     assert controller.status[GAME]["selected"] == SECOND
+    run("select", GAME, "Adventure_205", write="select", world=FIRST)
+    run("select", GAME, "Adventure_206", write="select", world=SECOND)
+    run("select", GAME, "Adventure_999", ok=False)
     controller.conflict = True
     run("start", GAME, ok=False, write="start")
     assert controller.status[GAME]["state"] == "stopped"

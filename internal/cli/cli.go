@@ -28,7 +28,7 @@ pylon stop <server>
 pylon restart <server>
 pylon logs <server>
 pylon worlds <server>
-pylon select <server> <id>
+pylon select <server> <world>
 pylon generate <server> <name>
 `
 )
@@ -40,7 +40,7 @@ var help = map[string]string{
 	"restart":    "pylon restart <server> [--yes]\nDisconnects players. --yes skips confirmation.\n",
 	"logs":       logsHelp,
 	"worlds":     "pylon worlds <server>\n* marks the save used at startup.\n",
-	"select":     "pylon select <server> <id>\nChoose a save while stopped. Get the ID from pylon worlds.\n",
+	"select":     "pylon select <server> <world>\nChoose a save by name while stopped. Use the ID from pylon worlds if several share a name.\n",
 	"generate":   generateHelp,
 	"completion": "source <(pylon completion bash)\n",
 	"help":       usage,
@@ -156,7 +156,7 @@ func (a app) run(ctx context.Context, args []string) error {
 		}
 	case "select":
 		if len(args) != 2 {
-			return errors.New("usage: pylon select <server> <id>")
+			return errors.New("usage: pylon select <server> <world>")
 		}
 	case "generate":
 		if options, err = worldOptions(args); err != nil {
