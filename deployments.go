@@ -18,6 +18,24 @@ type deploymentClient interface {
 	Deploy(context.Context, string, string, string, io.Reader) (gamehost.Deployment, int, error)
 }
 
+// Admins can inspect releases. Uploads and builds also require explicit
+// permission to install code on the game account.
+func requireDeployer(c *gin.Context, allowed bool) bool {
+	if !allowed {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "Deployment access required."})
+	}
+	return allowed
+}
+
+func deploymentMode(c *gin.Context) string {
+	mode := c.Query("mode")
+	if _, ok := gamehost.LookupMode(mode); !ok {
+		c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": "Invalid gamemode."})
+		return ""
+	}
+	return mode
+}
+
 // Keep actor and result, never commands, chat, inventory contents or raw files.
 // Deployment actions are persisted atomically with the release on the host.
 func (a *webAuth) audit(c *gin.Context, id, action string) {
@@ -69,31 +87,27 @@ func (b *serverBrowser) runningVersions(view *gamehost.Deployment) {
 }
 
 func registerDeployments(admin *gin.RouterGroup, auth *webAuth, host hostClient, servers *serverBrowser, deployers string) {
+	client, ok := host.(deploymentClient)
 	endpoint := func(c *gin.Context) {
-		client, ok := host.(deploymentClient)
 		if !ok {
 			c.JSON(503, gin.H{"error": "Deployment management is unavailable."})
 			return
 		}
 		actor := c.GetString("webAdmin")
 		trusted := listedSteamID(deployers, actor)
-		mode := c.Query("mode")
+		var mode string
 		var body io.Reader
 		if c.Request.Method == http.MethodPost {
-			// A .tmod runs code on the game account. Approval of releases is opt-in
-			// even for site admins. Read both lists on each new request.
-			if !trusted {
-				c.JSON(403, gin.H{"error": "Deployment access required."})
+			if !requireDeployer(c, trusted) {
 				return
 			}
 			if c.ContentType() != "multipart/form-data" || c.Request.ContentLength > gamehost.UploadLimit {
 				c.JSON(400, gin.H{"error": "Use a multipart upload up to 128 MiB."})
 				return
 			}
-			mode = ""
+			// Only the host reads the mode and revision from the upload.
 			body = http.MaxBytesReader(c.Writer, c.Request.Body, gamehost.UploadLimit)
-		} else if _, ok := gamehost.LookupMode(mode); !ok {
-			c.JSON(400, gin.H{"error": "Invalid gamemode."})
+		} else if mode = deploymentMode(c); mode == "" {
 			return
 		}
 		view, code, err := client.Deploy(c.Request.Context(), mode, actor, c.GetHeader("Content-Type"), body)

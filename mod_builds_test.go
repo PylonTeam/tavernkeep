@@ -45,7 +45,9 @@ type buildHost struct {
 	testHost
 	staged     chan string
 	draft      *packs.Manifest
+	stageError error
 	applyError error
+	disabled   bool
 }
 
 func (h *buildHost) Deploy(_ context.Context, mode, actor, contentType string, body io.Reader) (gamehost.Deployment, int, error) {
@@ -69,10 +71,39 @@ func (h *buildHost) Deploy(_ context.Context, mode, actor, contentType string, b
 			return gamehost.Deployment{}, 400, err
 		}
 		h.staged <- strings.Join([]string{actor, r.FormValue("mode"), r.FormValue("action"), r.FormValue("revision"), info.Filename, string(raw)}, "/")
+		if h.stageError != nil {
+			return gamehost.Deployment{}, 409, h.stageError
+		}
+		if h.disabled {
+			return gamehost.Deployment{Revision: "r2", Staged: &packs.Manifest{Disabled: []packs.Mod{{Name: "Tool", Hash: "disabled"}}}}, 200, nil
+		}
 		return gamehost.Deployment{Mode: mode, Revision: "r2", Staged: &packs.Manifest{Mods: []packs.Mod{
 			{Name: "Pylon", Hash: "other"}, {Name: "PvPAdventure", Hash: "built"}}}}, 200, nil
 	}
 	return gamehost.Deployment{Mode: mode, Revision: "r", Staged: h.draft}, 200, nil
+}
+
+func TestDeployBuiltMod(t *testing.T) {
+	f := newWebAuthFixture(t)
+	host := &buildHost{staged: make(chan string, 4), disabled: true, stageError: errors.New("stale revision")}
+	b := modBuilds{auth: f.auth, host: host}
+	job := buildStatus{Mode: "duels", Mod: "Tool", Commit: buildCommit}
+	submit := func() error { return b.deploy(t.Context(), webAdminID, "r1", job, strings.NewReader("bytes")) }
+	if err := submit(); !errors.Is(err, host.stageError) || len(host.staged) != 1 {
+		t.Fatalf("rejected stage must not apply or retry: %v, %d writes", err, len(host.staged))
+	}
+	<-host.staged
+	host.stageError = nil
+	if err := submit(); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.staged) != 2 || <-host.staged != webAdminID+"/duels/stage/r1/Tool.tmod/bytes" || <-host.staged != webAdminID+"/duels/apply/r2" {
+		t.Fatal("expected one stage and one apply with the new revision")
+	}
+	var commit string
+	if err := f.db.QueryRow("SELECT commit_id FROM mod_builds WHERE hash='disabled'").Scan(&commit); err != nil || commit != buildCommit {
+		t.Fatal("missing build for disabled mod", commit, err)
+	}
 }
 
 func TestModBuildLifecycle(t *testing.T) {
@@ -128,6 +159,14 @@ func TestModBuildLifecycle(t *testing.T) {
 			post("", form, 403)
 			if scenario == "unconfigured" {
 				post(webOrigin, form, 503)
+				for _, path := range []string{commits, branches} {
+					if w := f.request("GET", path, admin, webOrigin); w.Code != 503 {
+						t.Errorf("%s returned %d", path, w.Code)
+					}
+				}
+				if w := f.request("GET", status, admin, webOrigin); w.Code != 200 || w.Body.String() != "null" {
+					t.Fatal("build status should be readable without GitHub", w.Code, w.Body)
+				}
 				return
 			}
 			if r := f.request("GET", commits, admin, webOrigin); r.Code != 200 || !strings.Contains(r.Body.String(), `"sha":"`+buildCommit+`","message":"v1.6"`) {

@@ -67,34 +67,26 @@ type modBuilds struct {
 func (b *modBuilds) allowed(actor string) bool {
 	return b.auth.isAdmin(actor) && listedSteamID(b.deployers, actor)
 }
-func (b *modBuilds) operator(c *gin.Context) {
-	if !listedSteamID(b.deployers, c.GetString("webAdmin")) {
-		c.AbortWithStatusJSON(403, gin.H{"error": "Deployment access required."})
-	}
-}
 
 func registerModBuilds(ctx context.Context, admin *gin.RouterGroup, auth *webAuth, host hostClient, deployers string, builder modBuilder) {
 	client, _ := host.(deploymentClient)
 	b := &modBuilds{ctx: ctx, auth: auth, deployers: deployers, host: client, builder: builder, jobs: make(map[string]buildStatus)}
-	routes := admin.Group("/mod-builds", b.operator)
-	routes.GET("/branches", b.branches)
-	routes.GET("/commits", b.commits)
+	routes := admin.Group("/mod-builds", func(c *gin.Context) {
+		requireDeployer(c, listedSteamID(deployers, c.GetString("webAdmin")))
+	})
+	routes.GET("/branches", b.ready, b.branches)
+	routes.GET("/commits", b.ready, b.commits)
 	routes.GET("", b.status)
-	routes.POST("", b.start)
+	routes.POST("", b.ready, b.start)
 }
 
-func (b *modBuilds) ready(c *gin.Context) bool {
+func (b *modBuilds) ready(c *gin.Context) {
 	if b.builder == nil || b.host == nil {
-		c.JSON(503, gin.H{"error": "GitHub builds are not configured on this host."})
-		return false
+		c.AbortWithStatusJSON(503, gin.H{"error": "GitHub builds are not configured on this host."})
 	}
-	return true
 }
 
 func (b *modBuilds) branches(c *gin.Context) {
-	if !b.ready(c) {
-		return
-	}
 	mod := c.Query("mod")
 	preferred := modbuild.Preferred(mod)
 	if preferred == "" {
@@ -118,9 +110,6 @@ func (b *modBuilds) branches(c *gin.Context) {
 }
 
 func (b *modBuilds) commits(c *gin.Context) {
-	if !b.ready(c) {
-		return
-	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 	commits, err := b.builder.Commits(ctx, c.Query("mod"), c.Query("branch"))
@@ -132,9 +121,8 @@ func (b *modBuilds) commits(c *gin.Context) {
 }
 
 func (b *modBuilds) status(c *gin.Context) {
-	mode := c.Query("mode")
-	if _, ok := gamehost.LookupMode(mode); !ok {
-		c.JSON(400, gin.H{"error": "Invalid gamemode."})
+	mode := deploymentMode(c)
+	if mode == "" {
 		return
 	}
 	b.mu.Lock()
@@ -147,42 +135,46 @@ func (b *modBuilds) status(c *gin.Context) {
 	c.JSON(200, job)
 }
 
-func (b *modBuilds) start(c *gin.Context) {
-	if !b.ready(c) {
-		return
-	}
+func readBuild(c *gin.Context) (buildStatus, string, error) {
 	r := c.Request
 	r.Body = http.MaxBytesReader(c.Writer, r.Body, 4096)
 	if c.ContentType() != "application/x-www-form-urlencoded" || r.ParseForm() != nil {
-		c.JSON(400, gin.H{"error": "Expected a mod build form."})
-		return
+		return buildStatus{}, "", errors.New("Expected a mod build form.")
 	}
 	for key, fields := range r.PostForm {
 		if len(fields) != 1 || (key != "mode" && key != "revision" && key != "mod" && key != "branch" && key != "commit") {
-			c.JSON(400, gin.H{"error": "Invalid build field."})
-			return
+			return buildStatus{}, "", errors.New("Invalid build field.")
 		}
 	}
 	mode, mod := r.PostForm.Get("mode"), r.PostForm.Get("mod")
 	revision, branch, commit := r.PostForm.Get("revision"), r.PostForm.Get("branch"), r.PostForm.Get("commit")
-	if _, ok := gamehost.LookupMode(mode); !ok || revision == "" || modbuild.Preferred(mod) == "" || !modbuild.ValidCommit(commit) || len(branch) > 255 || strings.ContainsAny(branch, "\x00\r\n") {
-		c.JSON(400, gin.H{"error": "Invalid mode, revision, mod, branch or commit."})
-		return
+	preferred := modbuild.Preferred(mod)
+	if _, ok := gamehost.LookupMode(mode); !ok || revision == "" || preferred == "" ||
+		!modbuild.ValidCommit(commit) || len(branch) > 255 || strings.ContainsAny(branch, "\x00\r\n") {
+		return buildStatus{}, "", errors.New("Invalid mode, revision, mod, branch or commit.")
 	}
 	if branch == "" {
-		branch = modbuild.Preferred(mod)
+		branch = preferred
 	}
 	if required := gamehost.ModeForMod(mod); required != "" && required != mode {
-		c.JSON(400, gin.H{"error": "This mod belongs to another game mode."})
+		return buildStatus{}, "", errors.New("This mod belongs to another game mode.")
+	}
+	return buildStatus{Mode: mode, Mod: mod, Branch: branch, Commit: commit}, revision, nil
+}
+
+func (b *modBuilds) start(c *gin.Context) {
+	job, revision, err := readBuild(c)
+	if err != nil {
+		c.JSON(400, gin.H{"error": err.Error()})
 		return
 	}
 	actor := c.GetString("webAdmin")
-	view, code, err := b.host.Deploy(r.Context(), mode, actor, "", nil)
+	view, code, err := b.host.Deploy(c.Request.Context(), job.Mode, actor, "", nil)
 	if err != nil {
 		c.JSON(code, gin.H{"error": err.Error()})
 		return
 	}
-	if view.Revision != revision || view.Mode != mode {
+	if view.Revision != revision || view.Mode != job.Mode {
 		c.JSON(409, gin.H{"error": "The package changed. Refresh before building."})
 		return
 	}
@@ -193,17 +185,17 @@ func (b *modBuilds) start(c *gin.Context) {
 	}
 	var buf [16]byte
 	rand.Read(buf[:])
-	job := buildStatus{ID: fmt.Sprintf("%x", buf), Mode: mode, Mod: mod, Branch: branch, Commit: commit, Status: "queued"}
+	job.ID, job.Status = fmt.Sprintf("%x", buf), "queued"
 	b.mu.Lock()
-	if old, ok := b.jobs[mode]; ok && old.Status != "deployed" && old.Status != "failed" {
+	if old, ok := b.jobs[job.Mode]; ok && old.Status != "deployed" && old.Status != "failed" {
 		b.mu.Unlock()
 		c.JSON(409, gin.H{"error": "A build is already in progress for this mode."})
 		return
 	}
-	b.jobs[mode] = job
+	b.jobs[job.Mode] = job
 	b.mu.Unlock()
 	c.JSON(202, job)
-	b.auth.audit(c, mode+"/"+mod, "build.request")
+	b.auth.audit(c, job.Mode+"/"+job.Mod, "build.request")
 	go b.run(actor, revision, job)
 }
 
@@ -216,9 +208,33 @@ func (b *modBuilds) run(actor, revision string, job buildStatus) {
 		b.jobs[job.Mode] = job
 		b.mu.Unlock()
 	}
+	err := b.builder.Build(ctx, job.ID, job.Mod, job.Branch, job.Commit, func(run int64) {
+		job.RunID = run
+		setStatus("building")
+	}, func(data io.Reader) error {
+		// A build can outlive the browser tab and the operator's deployment rights.
+		if !b.allowed(actor) {
+			return errors.New("Deployment permission was revoked.")
+		}
+		setStatus("deploying")
+		return b.deploy(ctx, actor, revision, job, data)
+	})
+	if err != nil {
+		job.Error = err.Error()
+		if ctx.Err() != nil {
+			job.Error = "Build timed out or was interrupted. Refresh mods before retrying."
+		}
+		setStatus("failed")
+	} else {
+		setStatus("deployed")
+	}
+	log.Printf("actor=%s mode=%s mod=%s commit=%s run=%d build=%s", actor, job.Mode, job.Mod, job.Commit, job.RunID, job.Status)
+}
+
+func (b *modBuilds) deploy(ctx context.Context, actor, revision string, job buildStatus, data io.Reader) error {
 	// Reuse the normal file checks and optimistic revision lock. Servers get
 	// the new pack on their next start. Nothing is retried or restarted.
-	deploy := func(action, revision string, data io.Reader) (gamehost.Deployment, error) {
+	post := func(action, revision string, data io.Reader) (gamehost.Deployment, error) {
 		var form bytes.Buffer
 		writer := multipart.NewWriter(&form)
 		for _, field := range [][2]string{{"mode", job.Mode}, {"action", action}, {"revision", revision}} {
@@ -239,42 +255,23 @@ func (b *modBuilds) run(actor, revision string, job buildStatus) {
 		view, _, err := b.host.Deploy(ctx, "", actor, writer.FormDataContentType(), body)
 		return view, err
 	}
-	err := b.builder.Build(ctx, job.ID, job.Mod, job.Branch, job.Commit, func(run int64) {
-		job.RunID = run
-		setStatus("building")
-	}, func(data io.Reader) error {
-		// A build can outlive the browser tab and the operator's deployment rights.
-		if !b.allowed(actor) {
-			return errors.New("Deployment permission was revoked.")
-		}
-		setStatus("deploying")
-		view, err := deploy("stage", revision, data)
-		if err != nil {
-			return err
-		}
-		if view.Staged != nil {
-			for _, mod := range slices.Concat(view.Staged.Mods, view.Staged.Disabled) {
-				if mod.Name != job.Mod {
-					continue
-				}
-				if _, err := b.auth.db.ExecContext(ctx, "INSERT OR REPLACE INTO mod_builds VALUES(?,?)", mod.Hash, job.Commit); err != nil {
-					log.Printf("save mod build: %v", err)
-				}
+
+	view, err := post("stage", revision, data)
+	if err != nil {
+		return err
+	}
+	if view.Staged != nil {
+		for _, mod := range slices.Concat(view.Staged.Mods, view.Staged.Disabled) {
+			if mod.Name != job.Mod {
+				continue
+			}
+			if _, err := b.auth.db.ExecContext(ctx, "INSERT OR REPLACE INTO mod_builds VALUES(?,?)", mod.Hash, job.Commit); err != nil {
+				log.Printf("save mod build: %v", err)
 			}
 		}
-		if _, err = deploy("apply", view.Revision, http.NoBody); err != nil {
-			return fmt.Errorf("%s is built and staged, but not deployed yet. %w", job.Mod, err)
-		}
-		return nil
-	})
-	if err != nil {
-		job.Error = err.Error()
-		if ctx.Err() != nil {
-			job.Error = "Build timed out or was interrupted. Refresh mods before retrying."
-		}
-		setStatus("failed")
-	} else {
-		setStatus("deployed")
 	}
-	log.Printf("actor=%s mode=%s mod=%s commit=%s run=%d build=%s", actor, job.Mode, job.Mod, job.Commit, job.RunID, job.Status)
+	if _, err = post("apply", view.Revision, http.NoBody); err != nil {
+		return fmt.Errorf("%s is built and staged, but not deployed yet. %w", job.Mod, err)
+	}
+	return nil
 }
