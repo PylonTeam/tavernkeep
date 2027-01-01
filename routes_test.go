@@ -51,6 +51,7 @@ func TestRoutes(t *testing.T) {
 		"POST /auth/logout":   {204, "session", false},
 
 		"GET /portraits/:v":             {400, "public", false},
+		"GET /steam-profile/v1":         {400, "public", false},
 		"GET /servers/:v":               {200, "public", false},
 		"GET /population/:v":            {400, "public", false},
 		"GET /live/v1":                  {404, "public", false},

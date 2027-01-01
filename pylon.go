@@ -14,6 +14,7 @@ func registerPylonRoutes(ctx context.Context, r *gin.Engine, servers *serverBrow
 	web.register(r)
 
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
+	r.GET("/steam-profile/v1", corsPublic, steamProfileHandler)
 	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
 	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 	servers.population.register(r, web)
