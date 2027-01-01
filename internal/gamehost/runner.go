@@ -52,11 +52,11 @@ func withWorld(cfg Config, id string, use func(*instance, string) error) error {
 	if err != nil {
 		return err
 	}
-	if s.problem != "" {
-		return errors.New(s.problem)
-	}
 	list, err := worlds(s.config.WorldDir)
 	if err != nil {
+		return err
+	}
+	if err := s.refreshSelection(list); err != nil {
 		return err
 	}
 	var file string

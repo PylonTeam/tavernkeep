@@ -133,11 +133,6 @@ func New(config Config) (*Host, error) {
 		if _, err := os.Lstat(filepath.Join(s.config.WorldDir, removing)); err == nil {
 			if err := recoverWorldFiles(s.config.WorldDir); err != nil {
 				log.Printf("%s: recover interrupted world removal: %v", cfg.ID, err)
-			} else {
-				s, err = configuredInstance(cfg)
-				if err != nil {
-					return nil, err
-				}
 			}
 		}
 		s.host = h
@@ -175,28 +170,6 @@ func configuredInstance(cfg Server) (*instance, error) {
 	}
 	s := &instance{config: cfg}
 	s.transition("stopped", "")
-	list, err := worlds(cfg.WorldDir)
-	if err != nil {
-		s.problem = "The world directory is unavailable."
-		if errors.Is(err, errInterruptedRemoval) {
-			s.problem = err.Error()
-		}
-		return s, nil
-	}
-	saved, err := os.ReadFile(filepath.Join(cfg.WorldDir, selection))
-	if err != nil && !os.IsNotExist(err) {
-		s.problem = "Could not read the selected world."
-		return s, nil
-	}
-	for _, w := range list {
-		if w.ID == strings.TrimSpace(string(saved)) || os.IsNotExist(err) && w.file == filepath.Join(cfg.WorldDir, cfg.InitialWorld) {
-			s.selected = w.ID
-		}
-	}
-	if s.selected == "" && (len(saved) > 0 || cfg.InitialWorld != "") {
-		s.problem = "The selected world is missing. Choose an available copy."
-	}
-
 	return s, nil
 }
 
@@ -268,6 +241,12 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 		return Status{}, err
 	}
 	list, scanErr := worlds(s.config.WorldDir)
+	// A save volume may return after startup, or with a different
+	// selection. Invalidate confirmations based on the old snapshot.
+	var selectionErr error
+	if scanErr == nil && !s.pending {
+		selectionErr = s.refreshSelection(list)
+	}
 	var atlas *Dimensions
 	var packProblem error
 	var floor int
@@ -346,6 +325,9 @@ func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
 	startup := s.startup()
 	result.Stage, result.StagePercent, result.StageDetail = startup.stage, startup.percent, startup.detail
 	result.Generation = s.generation
+	if selectionErr != nil && result.Problem == "" && r.Action != ActionSelect {
+		result.Problem = selectionErr.Error()
+	}
 	if scanErr != nil {
 		result.CanGenerate = false
 		result.Problem = "The world directory is unavailable."
@@ -405,10 +387,22 @@ func (s *instance) apply(r Request, list []World) error {
 	}
 	if r.Action == ActionDelete {
 		defer release()
+		// The initial scan preceded the lock. Check the same on-disk
+		// selection that a newly launched game would use.
+		current, err := worlds(s.config.WorldDir)
+		if err != nil {
+			return errors.New("The world directory is unavailable.")
+		}
+		if err := s.refreshSelection(current); err != nil {
+			return err
+		}
+		if r.Revision != s.revision {
+			return errors.New("Server state changed. Refresh and try again.")
+		}
 		if r.World == s.selected {
 			return errors.New("Select another world before deleting this one.")
 		}
-		for _, w := range list {
+		for _, w := range current {
 			if r.World == w.ID {
 				if err := deleteWorld(w); err != nil {
 					log.Printf("%s: delete world %q: %v", s.config.ID, w.Name, err)
@@ -468,6 +462,9 @@ func (s *instance) portFree() bool {
 }
 
 func (s *instance) start(list []World) error {
+	if err := s.refreshSelection(list); err != nil {
+		return err
+	}
 	for _, w := range list {
 		if w.ID != s.selected {
 			continue

@@ -585,3 +585,91 @@ func TestGameServiceAllowlist(t *testing.T) {
 		t.Fatal("assumed stopped while manager offline")
 	}
 }
+
+func TestSelectedWorldAfterStorageReturns(t *testing.T) {
+	h, server := fixture(t)
+	original := waitFor(t, h, server, "stopped")
+	var second string
+	for _, w := range original.Worlds {
+		if w.ID != original.Selected {
+			second = w.ID
+		}
+	}
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprint("explicit=", explicit), func(t *testing.T) {
+			s := server
+			s.WorldDir = filepath.Join(t.TempDir(), "returning")
+			restarted, err := New(Config{Generator: h.config.Generator, Servers: []Server{s}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restarted.Close()
+			stub(restarted)
+			offline := waitFor(t, restarted, s, "stopped")
+			if err := os.Mkdir(s.WorldDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"First.wld", "Second world.wld"} {
+				if err := os.WriteFile(filepath.Join(s.WorldDir, name), []byte("world"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := original.Selected
+			if explicit {
+				want = second
+				if err := os.WriteFile(filepath.Join(s.WorldDir, selection), []byte(want+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			st := waitFor(t, restarted, s, "stopped")
+			if st.Problem != "" || st.Selected != want || offline.Revision == st.Revision {
+				t.Fatal(st)
+			}
+			del := s.request("delete", st)
+			del.World = want
+			if _, err := restarted.Apply(del); err == nil {
+				t.Fatal("deleted selected world")
+			}
+			if current := waitFor(t, restarted, s, "stopped"); len(current.Worlds) != 2 {
+				t.Fatal(current)
+			}
+		})
+	}
+}
+
+func TestDeleteRechecksSelectionInsideLock(t *testing.T) {
+	h, server := fixture(t)
+	st := waitFor(t, h, server, "stopped")
+	del := server.request("delete", st)
+	for _, w := range st.Worlds {
+		if w.ID != st.Selected {
+			del.World = w.ID
+		}
+	}
+	marker := filepath.Join(server.WorldDir, selection)
+	if err := os.WriteFile(marker, []byte(del.World), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the marker changing between the status scan and lock acquisition.
+	s := h.servers[server.ID]
+	if err := s.apply(del, st.Worlds); err == nil {
+		t.Fatal("used stale selection")
+	}
+	if s.selected != del.World || s.revision == st.Revision {
+		t.Fatal("stale confirmation survived")
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(marker, 0700); err != nil {
+		t.Fatal(err)
+	}
+	del.World = st.Selected
+	del.Revision = s.revision
+	if _, err := h.Apply(del); err == nil {
+		t.Fatal("deleted with unreadable marker")
+	}
+	if current := waitFor(t, h, server, "stopped"); len(current.Worlds) != 2 {
+		t.Fatal(current)
+	}
+}

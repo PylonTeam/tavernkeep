@@ -112,6 +112,32 @@ func worlds(dir string) ([]World, error) {
 	return list, nil
 }
 
+// Use the configured initial world only until the first explicit selection.
+// Never treat an unreadable or stale marker as permission to delete a save.
+func (s *instance) refreshSelection(list []World) error {
+	dir := s.config.WorldDir
+	saved, err := os.ReadFile(filepath.Join(dir, selection))
+	initial := os.IsNotExist(err)
+	if err != nil && !initial {
+		return errors.New("Could not read the selected world.")
+	}
+	id := strings.TrimSpace(string(saved))
+	var selected string
+	for _, w := range list {
+		if w.ID == id || initial && w.file == filepath.Join(dir, s.config.InitialWorld) {
+			selected = w.ID
+			break
+		}
+	}
+	if selected != s.selected {
+		s.selected, s.revision = selected, rand.Text()
+	}
+	if selected == "" && (!initial || s.config.InitialWorld != "") {
+		return errors.New("The selected world is missing. Choose an available copy.")
+	}
+	return nil
+}
+
 // A selection is committed only after the new world is fully written.
 func (s *instance) selectWorld(w World) error {
 	if err := s.store(selection, w.ID); err != nil {
