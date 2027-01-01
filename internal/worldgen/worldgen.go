@@ -21,9 +21,8 @@ import (
 	"unicode/utf8"
 )
 
-// Host is trusted operator configuration. Args contains a literal prefix such
-// as ["/opt/tml/tModLoader.dll"] for /usr/bin/dotnet. Use a separate tML
-// installation for generation, since tML puts logs in its install directory.
+// Host specifies the executable, working directory and literal argument prefix.
+// Atlas generation shares the game runtime and mounts a private log directory.
 type Host struct {
 	Executable string   `json:"executable"`
 	Args       []string `json:"args"`

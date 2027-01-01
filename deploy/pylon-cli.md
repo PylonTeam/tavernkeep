@@ -21,7 +21,7 @@ pylon help select
 
 ## Operate
 
-`pylon select <server> <world>` selects an existing save on a stopped server, such as `pylon select adventure-1 Adventure_208`. Use the ID when several saves share the name. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`. Leave `world` and `port` commented there.
+`pylon select <server> <world>` selects an existing save on a stopped server, such as `pylon select adventure-1 Adventure_208`. Use the ID when several saves share the name. `pylon start <server>` starts the selected save. The host supplies the port and world. All games read `/pylon/serverconfig.txt`.
 
 `pylon generate <server> <name>` creates an Adventure world on a stopped server, then selects it. Existing worlds are kept. The size comes from the assigned AtlasGen config. Defaults are Classic, random evil and a random seed:
 
@@ -57,7 +57,7 @@ Verify the checksums after transfer. Install the binary as `/usr/local/bin/pylon
 
 ## Access and sync
 
-The installed CLI and controller use `/pylon/config/host.json`. The CLI fails if it cannot read this file. Deploy both together so generation warnings remain visible in status without interrupting progress for start, stop and restart.
+The installed CLI and controller both default to `/pylon/config/host.json`. The CLI fails if it cannot read this file.
 
 Use an operator account with access to `/pylon/config/host.json`, `/run/pylon-host/control.sock` and the game journal. No permissions are granted by the CLI. The Host tab sees changes on its next refresh. Socket operations bypass website logins and do not add records to the website admin audit history.
 

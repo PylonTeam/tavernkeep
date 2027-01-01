@@ -1,153 +1,107 @@
-# Shared gamemode packages
+# Mod deployments
 
-Use **Servers → Admin → Deployments** to update the mods for Adventure, Arenas
-or Duels. Every server uses its gamemode's package. Changes take effect
-on the next start. Deployments leave running games online and stopped
-servers stopped.
+Use **Servers → Admin → Deployments** to update Adventure, Arenas or Duels.
+Each gamemode has a default package and one shared draft. Applying a change
+updates the default. Each server installs it the next time it starts.
+Running games keep their current mods.
 
-## Before enabling uploads
+## On the website
 
-- Use the paths in [the host config](pylon-host.example.json) or adjust
-  the examples below to match your installation. Install the updated
-  `pylon-host` binary for both the controller and game units, and update
-  Tavernkeep with the same revision. Back up the DB and each instance's
-  Mods, ModConfigs, Worlds and ErkySSC directories before migration.
-- Set `"packRoot": "/pylon/gamemodes"` in `/pylon/config/host.json`. The
-  parent must be controlled by root. Create the package directory once with
-  `install -d -o pylon-host -g pylon-worlds -m 2750 /pylon/gamemodes`.
-  Preserve the setgid bit so the game account can read releases and cannot
-  change them. Keep the existing `pylon-control` socket private.
-- Each launch must supply `-tmlsavedirectory /pylon/servers/<id>/save` and the
-  configured world directory must be its `Worlds` child. The game account
-  needs write access to this save directory, Mods and ModConfigs. Old rollout
-  scripts installed root-owned packages in sticky directories. During
-  maintenance with that slot stopped, give the game account ownership of
-  the private Mods and ModConfigs folders and writable JSON files. The Linux
-  runner links each `.tmod` to an immutable release. Keep its target owned
-  by the controller. Protect runtime definitions, keys and controller data.
-  No startup script should recopy old configs over these files.
-- Keep the dedicated generator separate. Managed Adventure requires Linux
-  bubblewrap at `/usr/bin/bwrap`, permitted unprivileged user namespaces,
-  a matching tML runtime in `generator.dir` with a `tModLoader-Logs` directory,
-  and a complete Adventure package with AtlasGen enabled and
-  `AtlasGen_WorldConfig.json`. The host verifies the full assignment, then
-  copies only AtlasGen and its config into the temporary save. The game
-  installs the full assigned package at startup. Keep the gameplay mods
-  enabled in the release. Only the generator runtime and system libraries
-  should be in the read-only mounts. Generation uses private networking,
-  a disposable save and no official key. Check these settings on a test
-  Linux host before enabling Adventure generation.
-- Use the existing `TAVERNKEEP_HOST_SOCKET` and configure the API reverse
-  proxy to permit 129 MiB only at `/admin/deployments` and an upstream
-  timeout of 180 seconds (see `nginx.conf`). Keep all uploads off public
-  static storage. Reload the controller and API in your maintenance window.
-- Every admin may view package status. Add only trusted release operators'
-  SteamID64 values to **both** `secret/admin_steam_ids.txt` and
-  `secret/deploy_steam_ids.txt` under Tavernkeep. These are private files,
-  one ID per line. A missing deployment list disables website writes.
-  There are still two site roles. A mod runs code with the privileges of
-  the game account, which may have access to other games' data and keys.
-  Anyone with local control socket access is also a trusted operator.
-  File checks do not establish authorship or runtime compatibility.
+- Use the **On** switch to enable or disable a mod. Required dependencies
+  must stay on. Disabled mods keep their files and settings.
+- Use the gear to edit a config, **Edit JSON** to add fields or **Add mod**
+  to upload a file. Keep secrets out of configs.
+- Review the draft, then choose **Apply** or **Discard**. Other operators
+  can change the same draft.
+- To build from GitHub, choose a mod, branch and commit, then **Build & deploy**.
+  This requires an empty draft. Tavernkeep verifies the build and applies
+  it automatically. If the package changes during the build, refresh and
+  start a new one.
 
-## Deployments window
+## From the command line
 
-- Use the **On** switch to turn a mod on or off. Mods that others need have
-  to stay on. A disabled mod stays in the package along with its settings.
-  Uploading a replacement keeps its state. Legacy imports include only
-  enabled mods. Update the controller and game runners together before
-  staging disabled mods.
-- Open the gear to edit a mod's existing config, then choose **Save config**.
-  Use **Edit JSON** to add fields or **Add mod** to add a new config file.
-  Keep secrets out of mod configs. Only deployment operators can read their
-  content. JSON checks cannot guarantee a mod accepts every value.
-- Changes wait in a shared draft until someone chooses **Apply** or
-  **Discard**.
-- Select a mod to build it from GitHub, or choose a new one in **Add mod**.
-  Pick a branch and one of its latest 100 commits, then **Build & deploy**.
-  Tavernkeep builds that commit with the latest dependencies through the
-  PylonTeam/PylonDev workflow on main, verifies the returned archive, then
-  stages and applies it. Servers use it on their next start.
-  A build needs an empty draft, so it never releases other pending changes.
-  If the pack changes during the build, refresh and start a new one.
-
-### Optional GitHub setup
-
-Install PylonDev's `.github/workflows/build-server-mod.yml` on its protected
-main branch and configure its `PYLON_MODS_READ_TOKEN` Actions secret for
-read-only access to the catalogued source repos. See PylonDev's
-`Tools/ServerBuild.md` and PylonInfrastructure's `docs/mod-builds.md`.
-Set `TAVERNKEEP_BUILD_TML_VERSION` to the server's release tag (for example
-`v2026.10.3.1`). Under Tavernkeep's private `secret` mount, provision
-`mod_sources.token` with Contents read on the mod repositories and
-`mod_actions.token` with Actions read/write on PylonDev only. Restart the
-API after rotating these credentials. Missing settings disable GitHub builds
-without affecting the manual controls. Any selected branch can execute code
-on the build runner and, once assigned, on game servers. Restrict operators
-and review source changes before selecting them.
-
-Build progress is held in memory for up to one running job per mode. Closing
-the dialog leaves the job running. Restarting Tavernkeep interrupts tracking.
-Check the draft and GitHub Actions before retrying an interrupted operation.
-
-## Import and operate
-
-Run the following on the Linux host as an operator with access to the
-source saves and controller socket. Choose an authoritative, backed-up
-instance for each mode. Review any existing differences first. Import
-reads enabled mods and matching config JSON only. It sets the default for
-all servers of that gamemode, including servers added later.
+Run `deploy/deploy.py` with Python 3 on Windows or Linux. Files come from the
+machine running the script. The host needs curl and the operator needs access
+to `/run/pylon-host/control.sock`. For remote use, configure an SSH alias,
+known host key and noninteractive authentication. Omit `--ssh games` when
+running on the host.
 
 ```sh
-python3 deploy/deploy.py init adventure --save /pylon/servers/adventure-1/save
-python3 deploy/deploy.py init arenas --save /pylon/servers/arenas-1/save
-python3 deploy/deploy.py init duels --save /pylon/servers/duels-1/save
-python3 deploy/deploy.py status adventure
+python3 deploy/deploy.py --ssh games stage adventure PvPFramework.tmod PvPFramework_ServerConfig.json
+python3 deploy/deploy.py --ssh games status adventure
+python3 deploy/deploy.py --ssh games deploy adventure
 ```
 
-Import is local-operator-only and refuses to replace an initialized mode.
-The old rollout scripts assume a fixed directory layout and pinned package
-hashes. Retire them once this workflow is enabled.
+`status` lists the default and draft mods, then compares each server's
+installed package with the one it will use at its next start. A server
+shows `unknown` until it records its first installation.
 
-The same CLI works on Windows or Linux with Python 3 and an SSH host alias.
-Files are read on the machine running the script. Remote calls need a known
-SSH host key and noninteractive authentication. The Unix socket client
-requires curl on the Linux host. This example updates the Adventure default.
+Staging adds to the current draft or starts from the default. Include
+dependencies in the same upload. New mods start enabled. Use
+`discard adventure` to drop the draft. Add `--revision <prefix>` to
+`stage`, `discard` or `deploy` to require the revision you reviewed.
+Use at least eight characters from the revision shown by `status`.
+
+Upload at most 128 MiB at a time, 1 MiB per JSON config and 256 MiB per
+assembled package. Keep original filenames. Only deploy trusted code.
+A mod runs with the game account's access to server files and keys.
+
+## First import
+
+Skip this step if the gamemode already has a package. Unpack each pack into
+a separate directory with regular files. `Mods/enabled.json` lists the mods
+to import. Include their `Mods/<name>.tmod` files and any matching
+`ModConfigs/<name>_<config>.json` files. The importer rejects symlinks,
+including links in a running server's mod directory.
 
 ```sh
-python deploy/deploy.py --ssh games stage adventure PvPFramework.tmod PvPFramework_ServerConfig.json
-python deploy/deploy.py --ssh games status adventure
-python deploy/deploy.py --ssh games deploy adventure
+python3 deploy/deploy.py init adventure --save ./import/adventure
+python3 deploy/deploy.py init arenas --save ./import/arenas
+python3 deploy/deploy.py init duels --save ./import/duels
 ```
 
-- Staging merges files into the current draft or gamemode default. New mods
-  are enabled automatically. Use original filenames. Include dependencies
-  together. Upload at most 128 MiB at once, 1 MiB per config and 256 MiB per
-  assembled package. The controller checks metadata, declared dependency
-  versions, internal checksums, config ownership, JSON and AtlasGen limits.
-- Check `status adventure` for the default, the draft and the package each
-  server last installed. Add `--revision <prefix>` with at least eight
-  characters of the reviewed revision to guard a CLI write.
-- `deploy adventure` makes the draft the default for every Adventure server.
-  To try it on one server first, restart only that server. Use
-  `discard adventure` to drop an unwanted draft.
-- Remove `--restart` from older scripts. The CLI rejects that option before
-  contacting the controller or changing any packages. Schedule any
-  restart separately in **Host** between matches.
-- The runner verifies the assigned snapshot under the world lock, backs up
-  replaced files, then syncs the instance before tML launches. A failed
-  installation prevents launch. Existing worlds retain their own dimensions.
-  Old `atlas.py` launch wrappers are redundant on managed slots.
-- `/pylon/gamemodes/<mode>/Mods` and `ModConfigs` are read-only links to
-  the default package. Releases live under `<packRoot>/<mode>/releases/<id>/`.
-  Use the website or CLI for changes. Editing snapshots breaks their integrity
-  checks. `index.json` records the default, draft and last 50
-  deployment actions. Tavernkeep records website admin writes in SQLite.
-- The installed ID is recorded after synchronization. Until the first
-  managed start it is unknown. A running version comes from the game probe.
-  Each deployment action keeps the last three deployed packages, the draft
-  and any package a server still has installed, and removes the rest.
-  Links in an instance's `save/.pylon-backups/` can then point to a removed
-  package. To go back, build the older commit or stage the known-good files
-  and deploy them. The rollback takes effect on each server's next start. World and character files
-  are separate.
+## Host setup
+
+Start with the [host setup guide](README.md). Set `packRoot` to
+`/pylon/gamemodes` in `/pylon/config/host.json`. The controller owns this
+directory (`pylon-host:pylon-worlds`, mode `2750`). Use
+`-tmlsavedirectory /pylon/servers/<id>` and set `worldDir` to
+`/pylon/servers/<id>/Worlds`. Adventure generation requires bubblewrap,
+user namespaces, AtlasGen and `AtlasGen_WorldConfig.json`.
+
+Admins can view package status. For website writes, add the operator's
+SteamID64 to both `admin_steam_ids.txt` and `deploy_steam_ids.txt` under
+`/pylon/backend/secret/`, one ID per line. The
+[production proxy](https://github.com/PylonTeam/PylonInfrastructure/blob/main/proxy/nginx.conf)
+allows 129 MiB requests and 180-second timeouts at `/admin/deployments`.
+
+### GitHub builds
+
+Follow [PylonDev's build guide](https://github.com/PylonTeam/PylonDev/blob/main/Tools/ServerBuild.md).
+Set `TAVERNKEEP_BUILD_TML_VERSION` to the installed release tag. Put the
+following tokens in `/pylon/backend/secret/`.
+
+| File | Access |
+| --- | --- |
+| `mod_sources.token` | Contents read on the mod repositories |
+| `mod_actions.token` | Actions read/write on PylonDev |
+
+Restart the API after rotating credentials during maintenance. This interrupts
+build tracking and live map recording. Check GitHub Actions and the draft
+before retrying a build.
+
+## Releases and rollback
+
+`/pylon/gamemodes/<mode>/Mods` and `ModConfigs` link to the default release.
+The controller keeps releases under `releases/<id>/` and records the last
+50 actions in `index.json`. Editing a release directly breaks verification.
+
+Before launch, the runner verifies the assigned package, links the server's
+`.tmod` files to it and writes local configs and `Mods/enabled.json`.
+`.pylon-installed` records the release. A failed installation blocks startup.
+
+The controller keeps the last three assigned releases, the draft and
+installed packages. The server's `.pylon-backups/` can contain links to
+releases that later expire. Keep a separate copy of the files you need
+for rollback. Stage and deploy those files or rebuild the earlier commit.
+The change applies on the next start.

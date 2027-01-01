@@ -111,6 +111,11 @@ func New(config Config) (*Host, error) {
 		if err != nil {
 			return nil, err
 		}
+		if config.PackRoot != "" {
+			if err := checkManagedSave(s.config); err != nil {
+				return nil, err
+			}
+		}
 		if folders[s.config.WorldDir] || h.servers[cfg.ID] != nil || ports[cfg.Port] {
 			return nil, fmt.Errorf("duplicate server, port or world directory for %q", cfg.ID)
 		}

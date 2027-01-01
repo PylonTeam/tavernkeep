@@ -2,6 +2,7 @@ package gamehost
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net"
@@ -278,14 +279,27 @@ func TestGenerationAndRollback(t *testing.T) {
 	}
 }
 
+func TestOnlyTopLevelWorldsAreSelectable(t *testing.T) {
+	h, s := fixture(t)
+	for _, sub := range []string{"Backups", ".creating-test", "PylonWorlds/world-old"} {
+		dir := filepath.Join(s.WorldDir, sub)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "Other.wld"), []byte("ignored"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	st := waitFor(t, h, s, "stopped")
+	if len(st.Worlds) != 2 || st.Selected != fmt.Sprintf("%x", sha256.Sum256([]byte("First.wld"))) {
+		t.Fatal(st)
+	}
+}
+
 func TestDeleteWorld(t *testing.T) {
 	h, s := fixture(t)
-	old := filepath.Join(s.WorldDir, generated, "world-OLD")
-	if err := os.MkdirAll(old, 0700); err != nil {
-		t.Fatal(err)
-	}
-	for _, path := range []string{filepath.Join(old, "Old.wld"), filepath.Join(old, "Old.twld"), filepath.Join(s.WorldDir, "Second world.wld.bak")} {
-		if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+	for _, ext := range []string{".twld", ".wld.bak", ".twld.bak", ".wld.bak2", ".twld.bak2"} {
+		if err := os.WriteFile(filepath.Join(s.WorldDir, "Second world"+ext), []byte("original"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,11 +334,8 @@ func TestDeleteWorld(t *testing.T) {
 	for _, e := range left {
 		names = append(names, e.Name())
 	}
-	if got := strings.Join(names, ","); got != "First.twld,First.wld,First.wld.bak,PylonWorlds,hidden.txt" {
+	if got := strings.Join(names, ","); got != "First.twld,First.wld,First.wld.bak,hidden.txt" {
 		t.Fatal(got)
-	}
-	if _, err := os.Stat(old); !os.IsNotExist(err) {
-		t.Fatal("kept the empty world folder")
 	}
 }
 
@@ -403,10 +414,11 @@ func TestUnavailableWorldDirectory(t *testing.T) {
 		t.Fatal("configured relative executable")
 	}
 	require(t, h, s.request("start", waitFor(t, h, s, "stopped")))
-	// A regular file where the generated directory should be prevents scans.
-	if err := os.WriteFile(filepath.Join(s.WorldDir, generated), []byte("block"), 0600); err != nil {
+	offline := s.WorldDir + ".offline"
+	if err := os.Rename(s.WorldDir, offline); err != nil {
 		t.Fatal(err)
 	}
+	defer os.Rename(offline, s.WorldDir)
 	broken := waitFor(t, h, s, "running")
 	if broken.Problem == "" || broken.CanGenerate || broken.Worlds == nil {
 		t.Fatal(broken)

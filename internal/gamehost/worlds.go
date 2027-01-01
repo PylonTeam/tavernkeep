@@ -17,7 +17,6 @@ import (
 	"resin/tavernkeep/internal/worldgen"
 )
 
-const generated = "PylonWorlds" // Worlds made before they were saved under their own name.
 const selection = ".pylon-world"
 
 // Include pre-migration saves when the API first reserves a number.
@@ -41,64 +40,35 @@ type World struct {
 	file    string // Only the host sees a path.
 }
 
-// Include existing top-level worlds and complete version directories made by
-// this host. Never descend into symlinks or an in-progress generation.
+// Only list completed saves directly in the configured world directory.
 func worlds(dir string) ([]World, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
 	list := []World{}
-	scan := func(folder string) error {
-		entries, err := os.ReadDir(folder)
-		if err != nil {
-			return err
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".wld")
+		if !ok || name == "" || !e.Type().IsRegular() {
+			continue
 		}
-		for _, e := range entries {
-			name, ok := strings.CutSuffix(e.Name(), ".wld")
-			if !ok || name == "" || !e.Type().IsRegular() {
-				continue
-			}
-			info, err := e.Info()
-			if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
-				continue
-			}
-			file := filepath.Join(folder, e.Name())
-			other, err := os.Lstat(filepath.Join(folder, name+".twld"))
-			if err != nil && !os.IsNotExist(err) || err == nil && !other.Mode().IsRegular() {
-				continue
-			}
-			rel, _ := filepath.Rel(dir, file)
-			id := fmt.Sprintf("%x", sha256.Sum256([]byte(rel)))
-			list = append(list, World{ID: id, Name: name, Updated: info.ModTime().UnixMilli(), Bytes: info.Size(), file: file})
+		info, err := e.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			continue
 		}
-		return nil
-	}
-	if err := scan(dir); err != nil {
-		return nil, err
-	}
-	versions := filepath.Join(dir, generated)
-	info, err := os.Lstat(versions)
-	if err == nil {
-		if !info.IsDir() {
-			return nil, fmt.Errorf("unsafe world versions directory")
+		other, err := os.Lstat(filepath.Join(dir, name+".twld"))
+		if err != nil && !os.IsNotExist(err) || err == nil && !other.Mode().IsRegular() {
+			continue
 		}
-		entries, err := os.ReadDir(versions)
-		if err != nil {
-			return nil, err
-		}
-		for _, entry := range entries {
-			if entry.IsDir() && strings.HasPrefix(entry.Name(), "world-") {
-				if err := scan(filepath.Join(versions, entry.Name())); err != nil {
-					return nil, err
-				}
-			}
-		}
-	} else if !os.IsNotExist(err) {
-		return nil, err
+		// The relative path includes the extension and must match .pylon-world.
+		id := fmt.Sprintf("%x", sha256.Sum256([]byte(e.Name())))
+		list = append(list, World{ID: id, Name: name, Updated: info.ModTime().UnixMilli(), Bytes: info.Size(), file: filepath.Join(dir, e.Name())})
 	}
 	sort.SliceStable(list, func(i, j int) bool { return list[i].Updated > list[j].Updated })
 	return list, nil
 }
 
 // A selection is committed only after the new world is fully written.
-// The old .wld and .twld always stay together at their original location.
 func (s *instance) selectWorld(w World) error {
 	if err := s.store(selection, w.ID); err != nil {
 		return err
@@ -107,16 +77,15 @@ func (s *instance) selectWorld(w World) error {
 	return nil
 }
 
+var worldExtensions = [...]string{".wld", ".twld", ".wld.bak", ".twld.bak", ".wld.bak2", ".twld.bak2"}
+
 // Remove a world for good, including the .bak copies tModLoader keeps beside it.
 func deleteWorld(w World) error {
 	base := strings.TrimSuffix(w.file, ".wld")
-	for _, ext := range []string{".wld", ".twld", ".wld.bak", ".twld.bak", ".wld.bak2", ".twld.bak2"} {
+	for _, ext := range worldExtensions {
 		if err := os.Remove(base + ext); err != nil && !os.IsNotExist(err) {
 			return err
 		}
-	}
-	if dir := filepath.Dir(w.file); filepath.Base(filepath.Dir(dir)) == generated {
-		os.Remove(dir) // Only succeeds once it is empty.
 	}
 	return nil
 }

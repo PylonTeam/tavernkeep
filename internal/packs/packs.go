@@ -193,9 +193,8 @@ func restoreEnabled(dir string, names []string, list []byte) ([]byte, error) {
 	return list, nil
 }
 
-// Import only enabled files from a legacy save. In a managed release all
-// .tmods are part of the content ID, even those omitted from enabled.json.
-func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
+// Include disabled mods in the release ID so toggling never loses a mod.
+func snapshot(baseDir, uploadDir string, edit Edit) (Manifest, []file, error) {
 	var zero Manifest
 	base, err := openDir(baseDir)
 	if err != nil {
@@ -227,27 +226,25 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 		modSet[name] = true
 		inputs[name+".tmod"] = base
 	}
-	if edit != nil {
-		entries, err := fs.ReadDir(base.FS(), "Mods")
-		if err != nil {
-			return zero, nil, err
+	entries, err := fs.ReadDir(base.FS(), "Mods")
+	if err != nil {
+		return zero, nil, err
+	}
+	for _, entry := range entries {
+		key := entry.Name()
+		if key == "enabled.json" {
+			continue
 		}
-		for _, entry := range entries {
-			key := entry.Name()
-			if key == "enabled.json" {
-				continue
-			}
-			name, ok := strings.CutSuffix(key, ".tmod")
-			if !ok || !ValidUpload(key) || !entry.Type().IsRegular() {
-				return zero, nil, errors.New("unexpected contents of Mods")
-			}
-			if !modSet[name] {
-				modSet[name] = false
-				inputs[key] = base
-			}
+		name, ok := strings.CutSuffix(key, ".tmod")
+		if !ok || !ValidUpload(key) || !entry.Type().IsRegular() {
+			return zero, nil, errors.New("unexpected contents of Mods")
+		}
+		if !modSet[name] {
+			modSet[name] = false
+			inputs[key] = base
 		}
 	}
-	if edit != nil && edit.Toggle != nil {
+	if edit.Toggle != nil {
 		toggle := edit.Toggle
 		current, found := modSet[toggle.Mod]
 		if !found {
@@ -296,7 +293,7 @@ func snapshot(baseDir, uploadDir string, edit *Edit) (Manifest, []file, error) {
 	if len(names) == 0 || len(modSet) > 128 {
 		return zero, nil, errors.New("expected at most 128 mods and at least one enabled mod")
 	}
-	if edit != nil && edit.ActiveDir != "" {
+	if edit.ActiveDir != "" {
 		list, err = restoreEnabled(edit.ActiveDir, names, list)
 		if err != nil {
 			return zero, nil, err
@@ -397,10 +394,9 @@ func readPack(base *os.Root, inputs map[string]*os.Root, mods map[string]bool, l
 	return out, files, nil
 }
 
-// A release contains exactly the files selected for deployment. Unlike an
-// import from a game save, reject extra files before handing it to tML.
+// Reject extra files in a release before handing it to tML.
 func verified(dir, id string) ([]file, error) {
-	m, files, err := snapshot(dir, "", &Edit{})
+	m, files, err := snapshot(dir, "", Edit{})
 	if err != nil {
 		return nil, err
 	}
@@ -439,18 +435,8 @@ func Config(dir, id, name string) (string, error) {
 	return "", errors.New("config is not in this package")
 }
 
-// Build overlays flat uploads on a base into a fresh private staging directory.
-// An empty uploadDir imports the current enabled files without modification.
-func Build(baseDir, uploadDir, dest string) (Manifest, error) {
-	return build(baseDir, uploadDir, dest, nil)
-}
-
-// Stage starts from an already verified release, retaining disabled files.
+// Stage overlays uploads and edits on a release or an empty initial pack.
 func Stage(baseDir, uploadDir, dest string, edit Edit) (Manifest, error) {
-	return build(baseDir, uploadDir, dest, &edit)
-}
-
-func build(baseDir, uploadDir, dest string, edit *Edit) (Manifest, error) {
 	m, files, err := snapshot(baseDir, uploadDir, edit)
 	if err != nil {
 		return Manifest{}, err

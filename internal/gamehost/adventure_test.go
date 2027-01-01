@@ -14,9 +14,23 @@ import (
 )
 
 func TestAdventureNeedsAssignmentForGenerationOnly(t *testing.T) {
-	cfg, h, _, _ := deploymentFixture(t)
+	cfg, managed, units, _ := deploymentFixture(t)
 	adventure, duels := cfg.Servers[1], cfg.Servers[2]
-	st := require(t, h, adventure.request("read", Status{}))
+	st := require(t, managed, adventure.request("read", Status{}))
+	if st.CanGenerate || st.GenerationOnly || st.Problem != errUnseeded.Error() || len(st.Worlds) != 1 {
+		t.Fatal(st)
+	}
+	if _, err := managed.Apply(adventure.request("start", st)); err != errUnseeded || units.operations() != "" {
+		t.Fatalf("managed start without a pack: %v, %s", err, units.operations())
+	}
+	cfg.PackRoot = ""
+	h, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	stub(h)
+	st = require(t, h, adventure.request("read", Status{}))
 	if st.CanGenerate || len(st.Worlds) != 1 || !st.GenerationOnly || st.Problem == "" {
 		t.Fatal(st)
 	}

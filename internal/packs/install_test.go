@@ -12,7 +12,7 @@ import (
 func testRelease(t *testing.T, mode, base, uploads string) (string, string) {
 	t.Helper()
 	stage := filepath.Join(mode, "pending")
-	m, err := Build(base, uploads, stage)
+	m, err := Stage(base, uploads, stage, Edit{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,8 +81,8 @@ func TestManagedReleaseInstall(t *testing.T) {
 		}
 	}
 	checkFile(t, filepath.Join(two, "previous"), mod, legacy)
-	if _, err := os.Lstat(filepath.Join(one, "previous", mod)); !os.IsNotExist(err) {
-		t.Fatal("duplicated identical legacy binary")
+	if _, err := os.Lstat(filepath.Join(one, "previous")); !os.IsNotExist(err) {
+		t.Fatal("created an empty backup for identical or new files")
 	}
 	put(t, one, config, []byte(`{"local":true}`))
 	put(t, one, enabled, []byte("[]"))

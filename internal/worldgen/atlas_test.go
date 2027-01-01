@@ -209,7 +209,7 @@ func TestAdventureCopyAndVerification(t *testing.T) {
 }
 
 func TestLinuxGeneratorSandbox(t *testing.T) {
-	h := Host{Executable: "/usr/bin/env", Dir: "/srv/generator"}
+	h := Host{Executable: "/usr/bin/env", Dir: "/pylon/tModLoader/v2026.10.3.1"}
 	exe, args := sandbox(h, "/tmp/test-save", []string{"dotnet", "tModLoader.dll"})
 	for _, arg := range []string{"--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "--cap-drop"} {
 		if !slices.Contains(args, arg) {

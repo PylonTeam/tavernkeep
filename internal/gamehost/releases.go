@@ -122,11 +122,7 @@ func assignedPack(root, id string) (string, string, error) {
 	}
 	dir := filepath.Join(root, ServerMode(id))
 	index, err := loadIndex(dir)
-	// Allow enabling gamemodes one at a time.
 	if errors.Is(err, errUnseeded) {
-		if _, statErr := os.Stat(filepath.Join(dir, "releases")); os.IsNotExist(statErr) {
-			return "", "", nil
-		}
 		return "", "", errUnseeded
 	}
 	if err != nil {
@@ -137,17 +133,26 @@ func assignedPack(root, id string) (string, string, error) {
 
 const installedFile = ".pylon-installed"
 
+func checkManagedSave(cfg Server) error {
+	save := filepath.Dir(cfg.WorldDir)
+	args := cfg.Launch.Args
+	i := slices.Index(args, "-tmlsavedirectory")
+	if filepath.Base(save) != cfg.ID || filepath.Base(cfg.WorldDir) != "Worlds" ||
+		i < 0 || i+1 >= len(args) || filepath.Clean(args[i+1]) != save || slices.Contains(args[i+1:], "-tmlsavedirectory") {
+		return fmt.Errorf("%s requires its server directory as -tmlsavedirectory and Worlds directly inside it", cfg.ID)
+	}
+	return nil
+}
+
 func installAssigned(root string, cfg Server, world string) error {
 	id, dir, err := assignedPack(root, cfg.ID)
 	if err != nil || dir == "" {
 		return err
 	}
-	save := filepath.Dir(cfg.WorldDir)
-	args := cfg.Launch.Args
-	i := slices.Index(args, "-tmlsavedirectory")
-	if i < 0 || i+1 >= len(args) || filepath.Clean(args[i+1]) != save || filepath.Base(cfg.WorldDir) != "Worlds" {
-		return errors.New("the save directory must match the configured world directory")
+	if err := checkManagedSave(cfg); err != nil {
+		return err
 	}
+	save := filepath.Dir(cfg.WorldDir)
 	backup := filepath.Join(save, ".pylon-backups", time.Now().UTC().Format("20060102T150405Z")+"-"+rand.Text())
 	if err = packs.InstallVerified(dir, save, backup, id, world); err != nil {
 		return err

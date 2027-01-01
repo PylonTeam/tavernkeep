@@ -19,7 +19,7 @@ import (
 )
 
 func main() {
-	config := flag.String("config", "/etc/pylon/host.json", "operator-owned server definitions")
+	config := flag.String("config", "/pylon/config/host.json", "operator-owned server definitions")
 	socket := flag.String("socket", "/run/pylon-host/control.sock", "private Unix socket")
 	game := flag.String("game", "", "run one configured game under systemd")
 	prepare := flag.String("prepare-pack", "", "install a stopped server's assigned pack without starting the game")

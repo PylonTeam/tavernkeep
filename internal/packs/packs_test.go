@@ -65,22 +65,18 @@ func baseSave(t *testing.T) string {
 	return base
 }
 
-func TestBuildInstall(t *testing.T) {
+func TestStageInstall(t *testing.T) {
 	save, uploads, stage := baseSave(t), t.TempDir(), t.TempDir()
-	put(t, save, "Mods/Unused.tmod", []byte("excluded"))
-	put(t, save, "ModConfigs/AtlasGen.tmod", []byte("misplaced"))
-	put(t, save, "ModConfigs/Unused_Config.json", []byte("legacy"))
-	put(t, save, "Worlds/foo.wld", []byte("world"))
 	const config = "Pylon_ServerConfig.json"
 	put(t, save, "ModConfigs/"+config, []byte("{}"))
-	old, err := Build(save, "", t.TempDir())
+	old, err := Stage(save, "", t.TempDir(), Edit{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	put(t, uploads, config, []byte(`{"settings":[{"speed":1.5,"log":true}]}`))
 	put(t, uploads, "Pylon.tmod", fixture("Pylon", "1.4.9", "author", "new build"))
 	put(t, uploads, "Match.tmod", fixture("Match", "2.1", "modReferences", "Pylon@1.4.8", "", "weakReferences", "Extras", "", "description", strings.Repeat("x", 1000)))
-	m, err := Build(save, uploads, stage)
+	m, err := Stage(save, uploads, stage, Edit{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,18 +90,31 @@ func TestBuildInstall(t *testing.T) {
 	}
 	check := func(dir string, want Manifest) {
 		t.Helper()
-		if got, _, err := snapshot(dir, "", nil); err != nil || !reflect.DeepEqual(got, want) {
+		if got, _, err := snapshot(dir, "", Edit{}); err != nil || !reflect.DeepEqual(got, want) {
 			t.Fatalf("manifest %v, %v", got, err)
 		}
 	}
 	check(save, old)
 	check(stage, m)
+	// Only the target slot has unrelated files.
+	put(t, save, "Mods/Unused.tmod", []byte("excluded"))
+	put(t, save, "ModConfigs/AtlasGen.tmod", []byte("misplaced"))
+	put(t, save, "ModConfigs/Unused_Config.json", []byte("legacy"))
+	put(t, save, "Worlds/foo.wld", []byte("world"))
 	backup := filepath.Join(t.TempDir(), "prior")
 	if err := InstallVerified(stage, save, backup, m.ID, ""); err != nil {
 		t.Fatal(err)
 	}
 	check(backup, old)
-	check(save, m)
+	checkFile(t, save, "Mods/Unused.tmod", []byte("excluded"))
+	checkFile(t, save, "ModConfigs/AtlasGen.tmod", []byte("misplaced"))
+	for _, name := range []string{enabled, "Mods/Pylon.tmod", "Mods/Match.tmod", "ModConfigs/" + config} {
+		want, err := os.ReadFile(filepath.Join(stage, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkFile(t, save, name, want)
+	}
 	if err := InstallVerified(stage, save, backup+"2", m.ID, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +143,7 @@ func TestDependencyVersions(t *testing.T) {
 		}
 		dir := t.TempDir()
 		put(t, dir, "Game.tmod", fixture("Game", "2.0", key, test.ref, ""))
-		_, err := Build(baseSave(t), dir, t.TempDir())
+		_, err := Stage(baseSave(t), dir, t.TempDir(), Edit{})
 		if (err == nil) != test.valid {
 			t.Errorf("%s %s got %v", key, test.ref, err)
 		}
@@ -149,7 +158,7 @@ func TestDisabledModsSurviveStagingAndInstallation(t *testing.T) {
 	put(t, uploads, "Zed.tmod", fixture("Zed", "1.0"))
 	put(t, uploads, cfg, []byte("\ufeff"+raw))
 	dir := t.TempDir()
-	initial, err := Build(base, uploads, dir)
+	initial, err := Stage(base, uploads, dir, Edit{})
 	if err != nil || len(initial.Mods) != 3 || !reflect.DeepEqual(initial.Mods[0].RequiredBy, []string{"Tool"}) || len(initial.Mods[2].RequiredBy) != 0 {
 		t.Fatal(initial, err)
 	}
@@ -231,7 +240,7 @@ func TestRestoreLegacyEnabledList(t *testing.T) {
 	save, active := baseSave(t), t.TempDir()
 	put(t, save, enabled, []byte("\ufeff[ \"Tool\",\n  \"Pylon\" ]\r\n"))
 	put(t, save, "Mods/Tool.tmod", fixture("Tool", "1.0"))
-	original, err := Build(save, "", active)
+	original, err := Stage(save, "", active, Edit{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +310,7 @@ func TestRejectInvalidUploads(t *testing.T) {
 	for _, s := range []string{"", "[]", "null", "{", `{"x":1,"x":2}`, `{"x":[{"k":true,"k":false}]}`, `{}{}`, `{"data":"` + strings.Repeat("x", 1<<20) + `"}`} {
 		dir := t.TempDir()
 		put(t, dir, "Pylon_ServerConfig.json", []byte(s))
-		if _, err := Build(baseSave(t), dir, t.TempDir()); err == nil {
+		if _, err := Stage(baseSave(t), dir, t.TempDir(), Edit{}); err == nil {
 			t.Fatal("accepted invalid JSON")
 		}
 	}
@@ -310,14 +319,14 @@ func TestRejectInvalidUploads(t *testing.T) {
 	for _, b := range [][]byte{bad, bad[:10], bad[:300], fixture("Different", "1.0"), fixture("Pylon", "1.0", "badKey"), fixture("Pylon", "not-a-version")} {
 		dir := t.TempDir()
 		put(t, dir, "Pylon.tmod", b)
-		if _, err := Build(baseSave(t), dir, t.TempDir()); err == nil {
+		if _, err := Stage(baseSave(t), dir, t.TempDir(), Edit{}); err == nil {
 			t.Fatal("accepted invalid mod")
 		}
 	}
 	for _, s := range []string{`["Pylon","Pylon"]`, `["../Pylon"]`, `["Missing"]`, `[]`} {
 		dir := baseSave(t)
 		put(t, dir, enabled, []byte(s))
-		if _, _, err := snapshot(dir, "", nil); err == nil {
+		if _, _, err := snapshot(dir, "", Edit{}); err == nil {
 			t.Fatal("accepted", s)
 		}
 	}
@@ -325,9 +334,9 @@ func TestRejectInvalidUploads(t *testing.T) {
 
 func TestInstallRequiresBackup(t *testing.T) {
 	base, uploads, stage := baseSave(t), t.TempDir(), t.TempDir()
-	before, _, _ := snapshot(base, "", nil)
+	before, _, _ := snapshot(base, "", Edit{})
 	put(t, uploads, "Pylon.tmod", fixture("Pylon", "2.0"))
-	m, err := Build(base, uploads, stage)
+	m, err := Stage(base, uploads, stage, Edit{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +345,7 @@ func TestInstallRequiresBackup(t *testing.T) {
 	if err := InstallVerified(stage, base, existing, m.ID, ""); err == nil {
 		t.Fatal("overwriting existing backup")
 	}
-	if m, _, err := snapshot(base, "", nil); err != nil || m.ID != before.ID {
+	if m, _, err := snapshot(base, "", Edit{}); err != nil || m.ID != before.ID {
 		t.Fatal("changed files despite backup failure")
 	}
 }
@@ -344,7 +353,7 @@ func TestInstallRequiresBackup(t *testing.T) {
 func TestOnlyVerifiedContentsReachGame(t *testing.T) {
 	for _, file := range []string{"Mods/Other.tmod", "ModConfigs/Other_Config.json", "ModConfigs/Pylon_Config.json", "Mods/Pylon.tmod"} {
 		stage, save := t.TempDir(), baseSave(t)
-		m, err := Build(save, "", stage)
+		m, err := Stage(save, "", stage, Edit{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -359,7 +368,7 @@ func TestOnlyVerifiedContentsReachGame(t *testing.T) {
 		if Verify(stage, m.ID) == nil || InstallVerified(stage, save, t.TempDir(), m.ID, "") == nil {
 			t.Fatal("unapproved file", file)
 		}
-		got, _, err := snapshot(save, "", nil)
+		got, _, err := snapshot(save, "", Edit{})
 		if err != nil || got.ID != m.ID {
 			t.Fatal("install changed the save before verification")
 		}
@@ -393,13 +402,13 @@ func TestNoLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(base, "Mods/Pylon.tmod"), filepath.Join(uploads, "Pylon.tmod")); err != nil {
 		t.Skip(err)
 	}
-	if _, err := Build(base, uploads, stage); err == nil {
+	if _, err := Stage(base, uploads, stage, Edit{}); err == nil {
 		t.Fatal("accepted symlink in uploads")
 	}
 	if err := os.Symlink(t.TempDir(), filepath.Join(base, "ModConfigs")); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := snapshot(base, "", nil); err == nil {
+	if _, _, err := snapshot(base, "", Edit{}); err == nil {
 		t.Fatal("accepted symlinked config folder")
 	}
 }

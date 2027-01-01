@@ -224,8 +224,7 @@ func (h *Host) updateRelease(dir string, idx *releaseIndex, d change, actor stri
 	entry := Audit{At: time.Now().UnixMilli(), Actor: actor, Action: d.action, Targets: []string{}, Files: d.files}
 	switch d.action {
 	case "init":
-		// Publish the first release and index together. A failed import
-		// must leave legacy servers free to start with their current files.
+		// Publish the first release and index together so a failed import can be retried.
 		if _, err := os.Lstat(destination); !os.IsNotExist(err) {
 			return errors.New("Check the existing gamemode directory before importing.")
 		}

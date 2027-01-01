@@ -142,7 +142,7 @@ func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
 	root := t.TempDir()
 	cfg := Config{PackRoot: t.TempDir(), Generator: &worldgen.Host{Dir: root, Executable: filepath.Join(root, "unused")}}
 	for i, id := range []string{"adventure-1", "adventure-2", "duels-1"} {
-		dir := filepath.Join(root, id, "save")
+		dir := filepath.Join(root, id)
 		w := filepath.Join(dir, "Worlds")
 		if err := os.MkdirAll(w, 0700); err != nil {
 			t.Fatal(err)
@@ -168,6 +168,28 @@ func deploymentFixture(t *testing.T) (Config, *Host, *fakeUnit, Client) {
 		return (&net.Dialer{}).DialContext(ctx, "tcp", server.Listener.Addr().String())
 	}}}}
 	return cfg, host, fake, client
+}
+
+func TestManagedSaveLayout(t *testing.T) {
+	cfg, _, _, _ := deploymentFixture(t)
+	slot := cfg.Servers[0]
+	dir := filepath.Dir(slot.WorldDir)
+	for _, bad := range []struct {
+		world string
+		args  []string
+	}{
+		{filepath.Join(dir, "save", "Worlds"), []string{"-tmlsavedirectory", filepath.Join(dir, "save")}},
+		{slot.WorldDir, []string{"-tmlsavedirectory", filepath.Join(dir, "other")}},
+		{slot.WorldDir, []string{"-tmlsavedirectory", dir, "-tmlsavedirectory", dir}},
+		{slot.WorldDir, nil},
+	} {
+		cfg.Servers[0].WorldDir = bad.world
+		cfg.Servers[0].Launch.Args = bad.args
+		if h, err := New(cfg); err == nil {
+			h.Close()
+			t.Fatalf("accepted invalid managed save %q with arguments %v", bad.world, bad.args)
+		}
+	}
 }
 
 func TestDeploymentLifecycle(t *testing.T) {
@@ -197,8 +219,8 @@ func TestDeploymentLifecycle(t *testing.T) {
 	host.servers["adventure-1"].pending = true
 	send(409, "", "init", "", initial)
 	host.servers["adventure-1"].pending = false
-	if id, dir, err := assignedPack(cfg.PackRoot, "adventure-1"); err != nil || id != "" || dir != "" {
-		t.Fatal("failed import changed legacy startup", id, dir, err)
+	if err := PreparePack(cfg, "adventure-1"); err != errUnseeded {
+		t.Fatal("managed server accepted an incomplete import", err)
 	}
 	a := send(200, "", "init", "", initial)
 	if len(a.Servers) != 2 || a.Active.ID == "" || len(a.Active.Mods) != 2 || a.History[0].Actor != "CLI" {
@@ -249,7 +271,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if d.Servers[0].Installed.ID != b.Staged.ID || d.Servers[1].Installed.ID != a.Active.ID {
 		t.Fatal(d)
 	}
-	path := filepath.Join(root, one.ID, "save")
+	path := filepath.Join(root, one.ID)
 	backups, err := filepath.Glob(filepath.Join(path, ".pylon-backups", "*", "ModConfigs", atlas))
 	if err != nil || len(backups) != 1 {
 		t.Fatal(backups, err)
@@ -269,7 +291,7 @@ func TestDeploymentLifecycle(t *testing.T) {
 	if err = installAssigned(cfg.PackRoot, two, ""); err == nil {
 		t.Fatal("modified release accepted")
 	}
-	if data, _ := os.ReadFile(filepath.Join(root, two.ID, "save", "ModConfigs", atlas)); !bytes.Equal(data, initial[atlas]) {
+	if data, _ := os.ReadFile(filepath.Join(root, two.ID, "ModConfigs", atlas)); !bytes.Equal(data, initial[atlas]) {
 		t.Fatal("modified release installed")
 	}
 	if files, _ := os.ReadDir(cfg.PackRoot); len(files) != 1 {

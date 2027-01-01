@@ -150,12 +150,18 @@ func applyChanges(root *os.Root, changes []change) error {
 
 func backupChanges(dir string, changes []change) error {
 	var old []file
+	hasLinks := false
 	for _, c := range changes {
-		// During the first migration the release already preserves identical
-		// bytes. Retain them in memory for rollback without duplicating them.
+		if c.before.link != "" {
+			hasLinks = true
+		}
+		// The assigned release already preserves identical bytes.
 		if c.before.data != nil && !bytes.Equal(c.before.data, c.after.data) {
 			old = append(old, file{c.path, c.before.data})
 		}
+	}
+	if !hasLinks && len(old) == 0 {
+		return nil
 	}
 	if err := writeSnapshot(dir, old); err != nil {
 		return err
