@@ -69,6 +69,76 @@ times out after two seconds. A received command expires after five seconds
 from submission. Keep both host clocks synchronized. Writes log the admin
 SteamID, server ID, action and HTTP status without the command body.
 
+### Linux host controls (admins only)
+
+`POST /admin/host` uses the same credentialed form, allowed origin and
+current Steam admin check as `/admin/command`. Send the server `id`, an
+`action` below and a JSON object in `payload`. The backend resolves the
+configured server port. The browser never supplies a launch command or path.
+
+| Action | Payload |
+|---|---|
+| `host.read` | `{}` |
+| `host.info` | `{}` |
+| `host.start`, `host.stop`, `host.restart` | Current `revision` |
+| `host.select` | Current `revision` and an opaque `world` ID |
+
+Each successful request returns `revision`, `state`, `worlds`, `selected`
+and optional `problem`. Each world contains an
+opaque ID, name, size in bytes and modification time in Unix milliseconds.
+The Host tab polls `host.read` every five seconds while visible, more often
+during transitions. States are `stopped`, `starting`, `running`, `stopping`,
+`restarting` and `crashed`. Running means the service is active.
+Use a fresh server probe to determine whether players can connect.
+
+During startup, optional `stage` gives the current milestone. `stageDetail`
+can name a task during `mods` or `content`, and `stagePercent` gives a
+0–100 reading during `world` or `liquids` when tModLoader reports one.
+
+The optional admin-only `health` object reports the systemd unit's
+`cpuPercent` (100 per core), `memoryBytes`, `uptimeSeconds` and `restarts`
+(automatic restarts). Alongside unit memory usage, `memoryTotalBytes` gives
+the Linux host's usable physical RAM shared by all services. Missing metrics
+are omitted. CPU needs two readings one to thirty seconds apart for the
+same invocation. The host samples only when queried. No metrics enter
+server rows or map feeds.
+
+The Info tab requests `host.info` every five seconds while visible. This
+read-only, admin-only action returns the current host state and available
+`health` metrics and adds an optional `specs` array of `SpecGroup` objects.
+Each group and row includes a short
+help description. Values include display units.
+
+```ts
+type SpecGroup = {
+  title: string
+  help: string
+  rows: { label: string; value: string; help: string }[]
+}
+```
+
+| Group | Available details |
+|---|---|
+| System | Distribution, kernel, architecture, uptime, load, motherboard, firmware, virtualization and graphics |
+| Processor | CPU model, topology, NUMA nodes, clocks, caches and feature flags |
+| Memory | Usable and available RAM, page cache, swap, huge pages and memory modules with ECC mode |
+| Storage | Filesystem roles, formats, capacity, free space and disk models, types and sizes |
+| Network | Adapter models, link state, speed, duplex and MTU |
+| Limits | Game service memory, tasks and file descriptors, plus kernel memory and connection settings |
+
+Linux permissions and hardware support determine which rows appear.
+Specifications exclude device serials, network addresses, paths, process
+details and environment variables.
+
+Only `host.info` collects these specifications. The controller shares a
+30-second sample per configured game server and refreshes it on demand.
+Unit health is sampled separately on each read. HTTP responses use
+`Cache-Control: private, no-store`.
+
+The controller rejects stale revisions with 409. An unconfigured or
+unreachable socket returns 503. Recheck state before retrying a write.
+See the [Linux setup and recovery guide](deploy/README.md).
+
 ### Browser map replays (admins only)
 
 An official server running updated Pylon and PylonMatch with `-live` sends

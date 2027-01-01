@@ -1,0 +1,412 @@
+// Package gamehost routes admin operations to independent systemd game units.
+package gamehost
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"log"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"resin/tavernkeep/internal/worldgen"
+)
+
+type Config struct {
+	Servers []Server `json:"servers"`
+}
+
+type Server struct {
+	ID           string        `json:"id"`
+	Port         int           `json:"port"`
+	WorldDir     string        `json:"worldDir"`
+	InitialWorld string        `json:"initialWorld,omitempty"` // optional filename on first use
+	Launch       worldgen.Host `json:"launch"`
+	AutoStart    bool          `json:"autoStart"`
+}
+
+type Request struct {
+	Server string `json:"server"`
+	Port   int    `json:"port"`
+	Action string `json:"action"`
+	Edit
+}
+
+type Edit struct {
+	Revision string `json:"revision,omitempty"`
+	World    string `json:"world,omitempty"`
+}
+
+type Status struct {
+	Health       *Health     `json:"health,omitempty"`
+	Specs        []SpecGroup `json:"specs,omitempty"`
+	Revision     string      `json:"revision"`
+	State        string      `json:"state"`
+	Stage        string      `json:"stage,omitempty"`
+	StagePercent *int        `json:"stagePercent,omitempty"`
+	StageDetail  string      `json:"stageDetail,omitempty"`
+	Selected     string      `json:"selected"`
+	Worlds       []World     `json:"worlds"`
+	Problem      string      `json:"problem,omitempty"`
+}
+
+type Host struct {
+	unit    unitCommand
+	config  Config
+	servers map[string]*instance
+	ctx     context.Context
+	cancel  context.CancelFunc
+	jobs    sync.WaitGroup
+}
+
+type instance struct {
+	config                             Server
+	host                               *Host
+	mu                                 sync.Mutex
+	state, selected, revision, problem string
+	invocation                         string
+	pending                            bool
+	sample                             cpuSample
+	cpu                                *float64
+	specs                              specCache
+	limits                             unitLimits
+}
+
+func New(config Config) (*Host, error) {
+	if len(config.Servers) == 0 {
+		return nil, errors.New("no game servers configured")
+	}
+	h := &Host{unit: systemd, config: config, servers: make(map[string]*instance)}
+	ports, folders := map[int]bool{}, map[string]bool{}
+	for _, cfg := range config.Servers {
+		s, err := configuredInstance(cfg)
+		if err != nil {
+			return nil, err
+		}
+		if folders[s.config.WorldDir] || h.servers[cfg.ID] != nil || ports[cfg.Port] {
+			return nil, fmt.Errorf("duplicate server, port or world directory for %q", cfg.ID)
+		}
+		s.host = h
+		h.servers[cfg.ID], folders[s.config.WorldDir], ports[cfg.Port] = s, true, true
+	}
+	h.ctx, h.cancel = context.WithCancel(context.Background())
+	return h, nil
+}
+
+func configuredInstance(cfg Server) (*instance, error) {
+	if !filepath.IsAbs(cfg.WorldDir) || !validID.MatchString(cfg.ID) || cfg.Port < 1 || cfg.Port > 65535 {
+		return nil, fmt.Errorf("invalid server, port or world directory for %q", cfg.ID)
+	}
+	if !filepath.IsAbs(cfg.Launch.Executable) || !filepath.IsAbs(cfg.Launch.Dir) {
+		return nil, fmt.Errorf("invalid launcher for %q", cfg.ID)
+	}
+	for _, arg := range cfg.Launch.Args {
+		switch strings.ToLower(arg) {
+		case "-world", "-worldname", "-autocreate", "-port", "-server":
+			return nil, fmt.Errorf("host supplies server, world and port flags for %s", cfg.ID)
+		}
+	}
+	// A missing mount on one instance must not take down the control socket.
+	if dir, err := filepath.EvalSymlinks(cfg.WorldDir); err == nil {
+		cfg.WorldDir = dir
+	}
+	s := &instance{config: cfg}
+	s.transition("stopped", "")
+	list, err := worlds(cfg.WorldDir)
+	if err != nil {
+		s.problem = "The world directory is unavailable."
+		return s, nil
+	}
+	saved, err := os.ReadFile(filepath.Join(cfg.WorldDir, selection))
+	if err != nil && !os.IsNotExist(err) {
+		s.problem = "Could not read the selected world."
+		return s, nil
+	}
+	for _, w := range list {
+		if w.ID == strings.TrimSpace(string(saved)) || os.IsNotExist(err) && w.file == filepath.Join(cfg.WorldDir, cfg.InitialWorld) {
+			s.selected = w.ID
+		}
+	}
+	if s.selected == "" && (len(saved) > 0 || cfg.InitialWorld != "") {
+		s.problem = "The selected world is missing. Choose an available copy."
+	}
+
+	return s, nil
+}
+
+func (s *instance) transition(state, problem string) {
+	s.state, s.problem, s.revision = state, problem, rand.Text()
+	s.sample, s.cpu = cpuSample{}, nil
+}
+
+func (s *instance) refresh() (*Health, error) {
+	if s.pending {
+		s.limits = unitLimits{}
+		return nil, nil
+	}
+	u, err := s.host.unit(s.host.ctx, s.config.ID, "show")
+	if err != nil {
+		log.Printf("%s: %v", s.config.ID, err)
+		return nil, ErrUnavailable
+	}
+	if s.state != u.state || s.invocation != u.invocation {
+		problem := ""
+		if s.state == "starting" || s.state == "stopping" || s.state == "restarting" {
+			problem = s.problem
+		}
+		if u.state == "crashed" && problem == "" {
+			problem = "The game service failed. Check its journal before starting again."
+		}
+		s.transition(u.state, problem)
+		s.invocation = u.invocation
+	}
+	s.limits = u.limits
+	return s.health(u, time.Now(), monotonicMicros()), nil
+}
+
+func (h *Host) Apply(r Request) (Status, error) {
+	s := h.servers[r.Server]
+	if s == nil || r.Port != s.config.Port {
+		return Status{}, errors.New("This server is not configured on the Linux host.")
+	}
+	info := r.Action == "host.info"
+	if info {
+		if r.Edit != (Edit{}) {
+			return Status{}, errors.New("Host information is read-only.")
+		}
+		r.Action = "host.read"
+	}
+	s.mu.Lock()
+	result, err := h.applyLocked(s, r)
+	limits := s.limits
+	s.mu.Unlock()
+	// Reading devices and filesystems must not hold up lifecycle operations.
+	if info && err == nil {
+		result.Specs = s.specs.get(s.config, "", limits)
+	}
+	return result, err
+}
+
+func (h *Host) applyLocked(s *instance, r Request) (Status, error) {
+	if h.ctx.Err() != nil {
+		return Status{}, errors.New("Host is shutting down.")
+	}
+	health, err := s.refresh()
+	if err != nil {
+		return Status{}, err
+	}
+	list, scanErr := worlds(s.config.WorldDir)
+	if scanErr != nil {
+		// An unavailable directory must never prevent access to the
+		// supervisor's state or a request to stop an existing process.
+		if r.Action != "host.read" && r.Action != "host.stop" {
+			return Status{}, errors.New("The world directory is unavailable.")
+		}
+		list = []World{}
+	}
+	if r.Action != "host.read" {
+		if r.Revision != s.revision {
+			return Status{}, errors.New("Server state changed. Refresh and try again.")
+		}
+		if err := s.apply(r, list); err != nil {
+			return Status{}, err
+		}
+		if r.Action == "host.delete" {
+			list = slices.DeleteFunc(list, func(w World) bool { return w.ID == r.World })
+		}
+		health = nil
+	}
+	result := Status{Health: health, Revision: s.revision, State: s.state, Selected: s.selected, Worlds: list, Problem: s.problem}
+	startup := s.startup()
+	result.Stage, result.StagePercent, result.StageDetail = startup.stage, startup.percent, startup.detail
+	if scanErr != nil {
+		result.Problem = "The world directory is unavailable."
+	}
+	return result, nil
+}
+
+func (s *instance) apply(r Request, list []World) error {
+	switch r.Action {
+	case "host.stop", "host.restart":
+		if s.state != "running" && !(s.state == "starting" && r.Action == "host.stop") {
+			return errors.New("The server is not running.")
+		}
+		s.requestStop(r.Action == "host.restart")
+		return nil
+	case "host.start", "host.select", "host.delete":
+		if s.pending || (s.state != "stopped" && s.state != "crashed") {
+			return errors.New("Wait until the server has stopped.")
+		}
+	default:
+		return errors.New("Unknown host action.")
+	}
+	if !s.portFree() {
+		return errors.New("The game port is already in use outside this host.")
+	}
+	if r.Action == "host.start" {
+		return s.start(list)
+	}
+	release, err := lockWorld(s.config.WorldDir)
+	if err != nil {
+		return errors.New("The world is in use. Refresh and try again.")
+	}
+	if r.Action == "host.select" {
+		defer release()
+		for _, w := range list {
+			if r.World == w.ID {
+				if err := s.selectWorld(w); err != nil {
+					return errors.New("Could not save the selected world.")
+				}
+				s.transition(s.state, "")
+				return nil
+			}
+		}
+		return errors.New("That world is no longer available.")
+	}
+	if r.Action == "host.delete" {
+		defer release()
+		if r.World == s.selected {
+			return errors.New("Select another world before deleting this one.")
+		}
+		for _, w := range list {
+			if r.World == w.ID {
+				if err := deleteWorld(w); err != nil {
+					log.Printf("%s: delete world %q: %v", s.config.ID, w.Name, err)
+					return errors.New("Could not delete the world.")
+				}
+				log.Printf("%s: deleted world %q", s.config.ID, w.Name)
+				s.revision = rand.Text()
+				return nil
+			}
+		}
+		return errors.New("That world is no longer available.")
+	}
+	release()
+	return errors.New("Unknown host action.")
+}
+
+func (s *instance) portFree() bool {
+	l, err := net.Listen("tcp4", "127.0.0.1:"+strconv.Itoa(s.config.Port))
+	if err != nil {
+		return false
+	}
+	l.Close()
+	return true
+}
+
+func (s *instance) start(list []World) error {
+	for _, w := range list {
+		if w.ID != s.selected {
+			continue
+		}
+		if _, err := s.host.unit(s.host.ctx, s.config.ID, "start"); err != nil {
+			log.Printf("%s: %v", s.config.ID, err)
+			return errors.New("Could not start the game service. Check its journal and start limit.")
+		}
+		s.transition("starting", "")
+		s.remember("running")
+		return nil
+	}
+	return errors.New("Select an available world before starting.")
+}
+
+const desiredState = ".pylon-desired"
+
+func (s *instance) remember(state string) {
+	if err := s.store(desiredState, state); err != nil {
+		log.Printf("%s: persist requested state: %v", s.config.ID, err)
+		s.problem = "Could not save this startup preference. Check the world directory."
+	}
+}
+
+// Keep stop asynchronous. systemctl stop waits for the wrapper to finish saving.
+// A requested restart only starts a replacement after a clean stop.
+func (s *instance) requestStop(restart bool) {
+	s.pending = true
+	if restart {
+		s.transition("restarting", "")
+	} else {
+		s.transition("stopping", "")
+	}
+	// Never resume a half-finished restart after a controller or machine failure.
+	s.remember("stopped")
+	s.host.jobs.Add(1)
+	go func() {
+		defer s.host.jobs.Done()
+		_, err := s.host.unit(s.host.ctx, s.config.ID, "stop")
+		var u unitStatus
+		if err == nil {
+			u, err = s.host.unit(s.host.ctx, s.config.ID, "show")
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.pending = false
+		if err != nil || u.state != "stopped" || u.result != "success" {
+			if err != nil {
+				log.Printf("%s: could not confirm game stop: %v", s.config.ID, err)
+			} else {
+				log.Printf("%s: stop returned state=%s result=%s", s.config.ID, u.state, u.result)
+			}
+			// Let the next read report the actual state. A denied stop, for
+			// example, may leave the game running.
+			s.problem = "A clean shutdown could not be confirmed. Check the game journal."
+			return
+		}
+		s.invocation = u.invocation
+		s.transition("stopped", s.problem)
+		if !restart || s.host.ctx.Err() != nil {
+			return
+		}
+		list, err := worlds(s.config.WorldDir)
+		if err != nil || !s.portFree() {
+			s.problem = "Restart blocked. Check the world directory and game port."
+		} else if err := s.start(list); err != nil {
+			s.problem = err.Error()
+		}
+	}()
+}
+
+func (h *Host) AutoStart() {
+	for _, s := range h.servers {
+		wanted, err := os.ReadFile(filepath.Join(s.config.WorldDir, desiredState))
+		if err != nil && !os.IsNotExist(err) {
+			log.Printf("%s: read startup preference: %v", s.config.ID, err)
+			continue
+		}
+		start := s.config.AutoStart
+		if err == nil {
+			start = strings.TrimSpace(string(wanted)) == "running"
+		}
+		if !start {
+			continue
+		}
+		s.mu.Lock()
+		if _, err := s.refresh(); err == nil && s.state == "stopped" {
+			list, err := worlds(s.config.WorldDir)
+			if err != nil || !s.portFree() {
+				s.problem = "Automatic start blocked. Check the world directory and game port."
+			} else if err := s.start(list); err != nil {
+				s.problem = err.Error()
+			}
+		}
+		s.mu.Unlock()
+	}
+}
+
+// A controller upgrade must leave independently supervised games untouched.
+func (h *Host) Close() {
+	h.cancel()
+	// Let in-flight Apply calls finish registering any asynchronous jobs.
+	for _, s := range h.servers {
+		s.mu.Lock()
+		s.mu.Unlock()
+	}
+	h.jobs.Wait()
+}
