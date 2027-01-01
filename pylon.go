@@ -33,6 +33,7 @@ func registerPylonRoutes(ctx context.Context, r *gin.Engine, servers *serverBrow
 		host = gamehost.NewClient(socket)
 	}
 	const deployers = "./secret/deploy_steam_ids.txt"
+	registerManage(admin.Group("/manage"), web, deployers)
 	registerServerHost(admin, web, host)
 	registerDeployments(admin, web, host, servers, deployers)
 	registerModBuilds(ctx, admin, web, host, deployers, configuredBuilder())

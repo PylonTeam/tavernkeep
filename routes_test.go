@@ -82,6 +82,12 @@ func TestRoutes(t *testing.T) {
 		"POST /admin/mod-builds":            {403, "private", false},
 		"GET /admin/mod-builds/branches":    {403, "private", false},
 		"GET /admin/mod-builds/commits":     {403, "private", false},
+
+		"GET /admin/manage/service":           {403, "private", false},
+		"GET /admin/manage/activity":          {403, "private", false},
+		"GET /admin/manage/players":           {403, "private", false},
+		"GET /admin/manage/players/:id":       {403, "private", false},
+		"POST /admin/manage/players/:id/gems": {403, "private", false},
 	}
 	params := strings.NewReplacer(":v", "v1", ":id", "1")
 	for _, route := range router.Routes() {

@@ -28,6 +28,23 @@ CREATE TABLE IF NOT EXISTS admin_events (
     result TEXT NOT NULL
 );
 
+-- A receipt and its game edit commit together. Keep the existing deployment
+-- history separate so its most recent 50 entries remain deployment events.
+CREATE TABLE IF NOT EXISTS admin_change (
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target TEXT NOT NULL,
+    request_id TEXT NOT NULL,
+    fingerprint BLOB NOT NULL CHECK (length(fingerprint) = 32),
+    before_json TEXT NOT NULL CHECK (length(CAST(before_json AS BLOB)) <= 4096 AND json_valid(before_json)),
+    after_json TEXT NOT NULL CHECK (length(CAST(after_json AS BLOB)) <= 4096 AND json_valid(after_json)),
+    reason TEXT NOT NULL DEFAULT '' CHECK (length(reason) <= 160),
+    UNIQUE (actor, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_admin_change_target ON admin_change(target, id);
+
 -- The tModLoader hash of each mod built from GitHub.
 CREATE TABLE IF NOT EXISTS mod_builds (
     hash TEXT PRIMARY KEY NOT NULL,
