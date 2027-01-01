@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -302,6 +303,51 @@ func TestDeploymentLifecycle(t *testing.T) {
 	}
 }
 
+func TestLegacyReleaseAssignments(t *testing.T) {
+	dir := t.TempDir()
+	active, older, oldest := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	draft := strings.Repeat("d", 64)
+	history := make([]Audit, 50)
+	for i := range history {
+		history[i] = Audit{Result: "staged", Release: draft}
+	}
+	history[45] = Audit{Result: "assigned", Release: active}
+	history[46] = Audit{Result: "assigned", Release: "invalid"}
+	history[47] = Audit{Result: "assigned", Release: older}
+	history[48] = Audit{Result: "assigned", Release: active}
+	history[49] = Audit{Result: "assigned", Release: oldest}
+	data, err := json.Marshal(map[string]any{
+		"revision": "legacy", "active": active, "history": history,
+		"assigned": map[string]string{"adventure-1": older},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want ...string) releaseIndex {
+		t.Helper()
+		index, err := loadIndex(dir)
+		if err != nil || !slices.Equal(index.RecentAssignments, want) {
+			t.Fatalf("assignments = %v, want %v, error %v", index.RecentAssignments, want, err)
+		}
+		return index
+	}
+	index := check(active, older, oldest)
+	// This edit evicts the only audit entry for the oldest rollback.
+	index.Staged = draft
+	if err := index.save(dir, active, Audit{Result: "staged", Release: draft}); err != nil {
+		t.Fatal(err)
+	}
+	index = check(active, older, oldest)
+	index.Active, index.Staged = older, ""
+	if err := index.save(dir, active, Audit{Result: "assigned", Release: older}); err != nil {
+		t.Fatal(err)
+	}
+	check(older, active, oldest)
+}
+
 func TestOldPacksAreRemoved(t *testing.T) {
 	cfg, _, _, client := deploymentFixture(t)
 	const atlas = "AtlasGen_WorldConfig.json"
@@ -330,9 +376,16 @@ func TestOldPacksAreRemoved(t *testing.T) {
 		view = send("apply", view.Revision, nil)
 		packs = append(packs, view.Active.ID)
 	}
-	view = send("stage", view.Revision, width(4400))
+	// Every mutation reloads the index and prunes the release directory.
+	// Push every assignment out of the audit log before checking rollback.
+	for n := range 52 {
+		view = send("stage", view.Revision, width(4400+n))
+	}
 	view = send("discard", view.Revision, nil)
 	view = send("stage", view.Revision, width(4500))
+	if len(view.History) != 50 || slices.ContainsFunc(view.History, func(a Audit) bool { return a.Result == "assigned" }) {
+		t.Fatal("expected 50 draft actions in history")
+	}
 	want := map[string]bool{packs[0]: true, packs[3]: true, packs[4]: true, packs[5]: true, view.Staged.ID: true}
 	dir := filepath.Join(cfg.PackRoot, "adventure", "releases")
 	entries, err := os.ReadDir(dir)

@@ -100,8 +100,15 @@ Before launch, the runner verifies the assigned package, links the server's
 `.tmod` files to it and writes local configs and `Mods/enabled.json`.
 `.pylon-installed` records the release. A failed installation blocks startup.
 
-The controller keeps the last three assigned releases, the draft and
-installed packages. The server's `.pylon-backups/` can contain links to
+The controller keeps the three most recently assigned distinct releases
+(including the default), the draft and installed packages. A separate
+`recentAssignments` list in `index.json` preserves these assignments even
+after 50 draft edits. Reassigning an older release moves it to the front.
+For older indexes, the controller saves the default and any previous
+assignments it can recover from the last 50 actions on the next change.
+It cannot restore packages already removed.
+
+The server's `.pylon-backups/` can contain links to
 releases that later expire. Keep a separate copy of the files you need
 for rollback. Stage and deploy those files or rebuild the earlier commit.
 The change applies on the next start.

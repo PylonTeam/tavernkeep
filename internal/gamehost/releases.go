@@ -59,10 +59,26 @@ type ServerPack struct {
 // One atomically replaced file commits the entire selection. Readers never
 // need the controller to be running, including during automatic recovery.
 type releaseIndex struct {
-	Revision string  `json:"revision"`
-	Active   string  `json:"active"`
-	Staged   string  `json:"staged,omitempty"`
-	History  []Audit `json:"history"`
+	Revision          string   `json:"revision"`
+	Active            string   `json:"active"`
+	Staged            string   `json:"staged,omitempty"`
+	RecentAssignments []string `json:"recentAssignments"`
+	History           []Audit  `json:"history"`
+}
+
+// Keep the three most recently assigned distinct releases, newest first.
+// Reapplying an older release moves it to the front without using another slot.
+func (idx *releaseIndex) rememberActive() {
+	recent := []string{idx.Active}
+	for _, id := range idx.RecentAssignments {
+		if packs.ValidID(id) && !slices.Contains(recent, id) {
+			recent = append(recent, id)
+			if len(recent) == 3 {
+				break
+			}
+		}
+	}
+	idx.RecentAssignments = recent
 }
 
 func (idx *releaseIndex) selected() string {
@@ -87,6 +103,16 @@ func loadIndex(dir string) (releaseIndex, error) {
 		index.Staged != "" && !packs.ValidID(index.Staged) || index.Revision == "" {
 		return index, errors.New("invalid package index")
 	}
+	// Older indexes only have the newest 50 actions. Recover assignments
+	// before another draft edit can evict one from that history.
+	if index.RecentAssignments == nil {
+		for _, entry := range index.History {
+			if entry.Result == "assigned" {
+				index.RecentAssignments = append(index.RecentAssignments, entry.Release)
+			}
+		}
+	}
+	index.rememberActive()
 	return index, nil
 }
 
@@ -94,6 +120,9 @@ func loadIndex(dir string) (releaseIndex, error) {
 // previous links if the index cannot be replaced.
 func (idx *releaseIndex) save(dir, previous string, entry Audit) error {
 	idx.Revision = rand.Text()
+	if entry.Result == "assigned" {
+		idx.rememberActive()
+	}
 	idx.History = append([]Audit{entry}, idx.History[:min(49, len(idx.History))]...)
 	data, err := json.Marshal(idx)
 	if err != nil {
@@ -274,10 +303,8 @@ func changes(dir, from, to string) ([]string, error) {
 // installed. A game keeps its pack until its next launch, so read its links too.
 func (h *Host) prune(mode, dir string, idx releaseIndex) {
 	keep := map[string]bool{}
-	for _, a := range idx.History {
-		if a.Result == "assigned" && len(keep) < 3 {
-			keep[a.Release] = true
-		}
+	for _, id := range idx.RecentAssignments {
+		keep[id] = true
 	}
 	keep[idx.Active], keep[idx.Staged] = true, true
 	for _, id := range h.modeServers(mode) {
