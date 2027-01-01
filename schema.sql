@@ -51,6 +51,12 @@ CREATE TABLE IF NOT EXISTS mod_builds (
     commit_id TEXT NOT NULL
 );
 
+-- Exact source revisions used for a server build, including dependencies.
+CREATE TABLE IF NOT EXISTS mod_build_pins (
+    hash TEXT PRIMARY KEY NOT NULL,
+    pins TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS profile (
     id TEXT NOT NULL,
     gems INTEGER NOT NULL DEFAULT 0,

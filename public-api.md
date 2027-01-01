@@ -227,25 +227,38 @@ See the [deployment guide](deploy/deployments.md) for privileges and limits.
 
 ### GitHub mod builds
 
+Use the build workflow only when the deployment response includes
+`buildOnly: true`. Older APIs could deploy a build automatically.
 These endpoints require both allowlists. `GET /admin/mod-builds/branches?mod=PvPAdventure`
 returns `{mod, branch, branches, live}` with the preferred branch or an empty string
 when the preferred branch no longer exists. Require an explicit selection then.
 Pass the mod's current `hash` to get the commit it was built from in `live`. It is
 empty for uploads. `GET /admin/mod-builds/commits?mod=PvPAdventure&branch=main` lists
 the latest 100 commits as `{sha, message, author, avatar, date, tags}`.
-Send a URL-encoded `POST /admin/mod-builds` with `mode`, `revision`, `mod`, `commit`
-(a full ID from that list) and optional `branch` to build and deploy a single mod.
-HTTP 202 acknowledges the job. HTTP 409 means a stale revision, a pending draft or
-an existing build. A missing builder returns 503.
 
-Poll `GET /admin/mod-builds?mode=adventure` every few seconds for the latest job
-or `null`. It includes `id`, `mode`, `mod`, `branch`, `commit`, `status` (queued,
-building, deploying, deployed or failed) and optional `runId` and `error`. A successful
-job applies one validated .tmod to the gamemode and never restarts a server. Reload
-deployments on completion, failure or if the job disappears. Jobs are held in memory until the
-next request for the mode or an API restart. Deployment history retains
-the `build.request` outcome. It changes from `accepted` to `deployed` or
-`failed` on completion, without storing workflow errors.
+Send POST bodies as `application/x-www-form-urlencoded` (up to 4096 bytes).
+
+- `POST /admin/mod-builds` takes `intent=build`, `mode`, `revision`, `mod`,
+  `commit` (the full SHA) and optional `branch`. HTTP 202 returns the job,
+  possibly an existing one for matching sources. Builds leave the shared
+  draft and active package unchanged. A missing builder returns 503.
+  A full queue returns 429.
+- `GET /admin/mod-builds?mode=adventure` returns the current operator’s
+  array of jobs, newest first. Poll every few seconds. Jobs have `id`,
+  `mode`, `mod`, `branch`, `commit` and `status` (`queued`, `building`,
+  `ready` or `failed`). Optional fields include `runId`, `error`, `hash`,
+  dependency `pins` and `expiresAt` in Unix milliseconds. Finished jobs
+  expire after 24 hours. An API restart clears all jobs and artifacts.
+- `POST /admin/mod-builds/stage` takes `mode`, the current `revision` and
+  one `id` field per ready job. Choose at most one build per mod, up to
+  128 MiB total. The server checks dependency pins and stages the set
+  together. It returns the deployment view. Review the shared draft and
+  submit `apply` to `/admin/deployments` separately.
+- `POST /admin/mod-builds/discard` takes `mode` and one `id`. It returns
+  `{"discarded":true}`. Building and staging jobs cannot be discarded.
+
+On HTTP 409, refresh the deployment and job list. Resolve stale revisions,
+incompatible dependencies or unavailable builds before trying again.
 
 ### Retrying match reports
 

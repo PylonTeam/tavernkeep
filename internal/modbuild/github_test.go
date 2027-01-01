@@ -150,18 +150,21 @@ func TestPinnedGitHubBuild(t *testing.T) {
 			if test == "commit not on branch" {
 				commit = main
 			}
-			err := g.Build(t.Context(), id, "PvPAdventure", branch, commit, func(run int64) {
-				if run != 123 {
-					t.Fatal(run)
-				}
-			}, func(r io.Reader) error {
-				stages++
-				got, err := io.ReadAll(r)
-				if err != nil || string(got) != "packaged mod" {
-					t.Fatal(err, string(got))
-				}
-				return nil
-			})
+			pins, err := g.Resolve(t.Context(), "PvPAdventure", branch, commit, nil)
+			if err == nil {
+				err = g.Build(t.Context(), id, "PvPAdventure", pins, func(run int64) {
+					if run != 123 {
+						t.Fatal(run)
+					}
+				}, func(r io.Reader) error {
+					stages++
+					got, err := io.ReadAll(r)
+					if err != nil || string(got) != "packaged mod" {
+						t.Fatal(err, string(got))
+					}
+					return nil
+				})
+			}
 			if test == "success" {
 				if err != nil || stages != 1 || dispatches != 1 || polls != 2 {
 					t.Fatal(err, stages, dispatches, polls)
@@ -203,6 +206,34 @@ func TestCatalogAndPagination(t *testing.T) {
 	names, err := g.Branches(t.Context(), "Pylon")
 	if err != nil || len(names) != 101 || calls != 2 || !slices.Contains(names, "main") {
 		t.Fatal(err, len(names))
+	}
+}
+
+func TestResolveReusesOnlyVerifiedDependencies(t *testing.T) {
+	g := New("v2026.10.3.1", "read", "write")
+	tip, dependency := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	g.client.Transport = roundTrip(func(req *http.Request) *http.Response {
+		switch strings.TrimPrefix(req.URL.Path, "/repos/PylonTeam/PylonMatch/") {
+		case "branches":
+			return reply(200, fmt.Sprintf(`[{"name":"main","commit":{"sha":"%s"}}]`, tip))
+		case "commits":
+			return reply(200, fmt.Sprintf(`[{"sha":"%s"}]`, tip))
+		case "tags":
+			return reply(200, "[]")
+		}
+		t.Fatal("unexpected dependency lookup or dispatch", req.URL)
+		return nil
+	})
+	prior := map[string]string{"Pylon": dependency, "PylonMatch": dependency, "Duels": dependency}
+	pins, err := g.Resolve(t.Context(), "PylonMatch", "main", tip, prior)
+	if err != nil || len(pins) != 2 || pins["PylonMatch"] != tip || pins["Pylon"] != dependency {
+		t.Fatal(err, pins)
+	}
+	if _, err := g.Resolve(t.Context(), "PylonMatch", "main", dependency, prior); err == nil {
+		t.Fatal("inherited pins may not bypass branch verification")
+	}
+	if err := g.Build(t.Context(), "id", "PylonMatch", prior, nil, nil); err == nil {
+		t.Fatal("unexpected dependency allowed")
 	}
 }
 

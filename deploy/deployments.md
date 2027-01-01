@@ -11,12 +11,14 @@ Running games keep their current mods.
   must stay on. Disabled mods keep their files and settings.
 - Use the gear to edit a config, **Edit JSON** to add fields or **Add mod**
   to upload a file. Keep secrets out of configs.
-- Review the draft, then choose **Apply** or **Discard**. Other operators
-  can change the same draft.
-- To build from GitHub, choose a mod, branch and commit, then **Build & deploy**.
-  This requires an empty draft. Tavernkeep verifies the build and applies
-  it automatically. If the package changes during the build, refresh and
-  start a new one.
+- Select **Build** beside a GitHub commit. You can start other builds while
+  you wait, even for the same gamemode. A build leaves the draft and
+  running games alone.
+- Select the finished builds you want and stage them together. Include
+  matching dependencies when updating several mods. If a build fails,
+  open the GitHub run and retry that mod.
+- Review the whole draft, including any edits from other operators.
+  Deploy it once to create one release, or discard the changes.
 - Open **Releases** to inspect an earlier pack or restore it. Finish or
   discard any draft before restoring.
 
@@ -88,9 +90,17 @@ following tokens in `/pylon/backend/secret/`.
 | `mod_sources.token` | Contents read on the mod repositories |
 | `mod_actions.token` | Actions read/write on PylonDev |
 
-Restart the API after rotating credentials during maintenance. This interrupts
-build tracking and live map recording. Check GitHub Actions and the draft
-before retrying a build.
+Build dependencies first, then their dependents with the same operator
+and mode. If commit pins conflict, rebuild the affected dependents before
+staging. Discarding a build removes it from the queue or cache. It leaves
+any already-staged changes in the shared draft.
+
+Tavernkeep runs up to three builds at a time. Each job records the exact
+source commits used by GitHub Actions. Verified builds are available for
+up to 24 hours. Closing the page leaves the jobs running. Restarting the
+API clears the temporary builds and interrupts live map recording.
+After a token change, schedule an API restart and check GitHub Actions
+before retrying interrupted work. Already-staged changes survive a restart.
 
 ## Releases and rollback
 

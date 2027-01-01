@@ -197,28 +197,46 @@ func (g *GitHub) Commits(ctx context.Context, mod, branch string) ([]Commit, err
 	return commits, nil
 }
 
-// Build pins the chosen commit and the latest dependencies before dispatching.
-// Only the run ID returned by that dispatch is eligible to supply the artifact.
-func (g *GitHub) Build(ctx context.Context, id, mod, branch, commit string, building func(int64), stage func(io.Reader) error) error {
+// Resolve accepts prior pins only from earlier verified builds by the same
+// operator. Never accept dependencies from a request or an uploaded manifest.
+func (g *GitHub) Resolve(ctx context.Context, mod, branch, commit string, prior map[string]string) (map[string]string, error) {
 	commits, err := g.Commits(ctx, mod, branch)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// GitHub also resolves commits from forks. Only build what the branch lists.
-	if !slices.ContainsFunc(commits, func(c Commit) bool { return c.SHA == commit }) {
-		return fmt.Errorf("Commit %.7s was not found on %s.", commit, branch)
+	if !ValidCommit(commit) || !slices.ContainsFunc(commits, func(c Commit) bool { return c.SHA == commit }) {
+		return nil, fmt.Errorf("Commit %.7s was not found on %s.", commit, branch)
 	}
 	pins := map[string]string{mod: commit}
 	for _, name := range siblings[mod] {
+		if pinned := prior[name]; ValidCommit(pinned) {
+			pins[name] = pinned
+			continue
+		}
 		ref := Preferred(name)
 		refs, err := g.refs(ctx, name, "branches")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if refs[ref] == "" {
-			return fmt.Errorf("Branch %q was not found for %s.", ref, name)
+			return nil, fmt.Errorf("Branch %q was not found for %s.", ref, name)
 		}
 		pins[name] = refs[ref]
+	}
+	return pins, nil
+}
+
+// Build dispatches only the resolved tree. Only the run ID returned by that
+// dispatch is eligible to supply the artifact.
+func (g *GitHub) Build(ctx context.Context, id, mod string, pins map[string]string, building func(int64), save func(io.Reader) error) error {
+	if Preferred(mod) == "" || !ValidCommit(pins[mod]) || len(pins) != len(siblings[mod])+1 {
+		return errors.New("Invalid mod sources.")
+	}
+	for _, name := range siblings[mod] {
+		if !ValidCommit(pins[name]) {
+			return errors.New("Invalid dependency sources.")
+		}
 	}
 	sources, _ := json.Marshal(pins)
 	body, _ := json.Marshal(map[string]any{"ref": "main", "inputs": map[string]string{
@@ -290,10 +308,10 @@ func (g *GitHub) Build(ctx context.Context, id, mod, branch, commit string, buil
 	if a.Name != name || a.ID <= 0 || a.Expired {
 		return errors.New("Missing or expired build artifact.")
 	}
-	return g.download(ctx, a.ID, a.Digest, mod, stage)
+	return g.download(ctx, a.ID, a.Digest, mod, save)
 }
 
-func (g *GitHub) download(ctx context.Context, id int64, digest, mod string, stage func(io.Reader) error) error {
+func (g *GitHub) download(ctx context.Context, id int64, digest, mod string, save func(io.Reader) error) error {
 	redirect, err := g.request(ctx, fmt.Sprintf("%sartifacts/%d/zip", actions, id), nil)
 	if err != nil {
 		return err
@@ -341,5 +359,5 @@ func (g *GitHub) download(ctx context.Context, id int64, digest, mod string, sta
 		return errors.New("Cannot open the packaged mod.")
 	}
 	defer file.Close()
-	return stage(io.LimitReader(file, maxMod+1))
+	return save(io.LimitReader(file, maxMod+1))
 }

@@ -17,6 +17,7 @@ import (
 )
 
 type Mod struct {
+	Commit     string   `json:"commit,omitempty"` // Added by the web API for builds with known source commits.
 	Name       string   `json:"name"`
 	Version    string   `json:"version"`
 	Hash       string   `json:"hash"` // The embedded tML checksum used by PylonStatus.
@@ -43,6 +44,16 @@ func text(b *bytes.Buffer) (string, error) {
 		return "", badMod
 	}
 	return string(raw), nil
+}
+
+// InspectMod validates a single built file before a pack exists. The host
+// checks the complete dependency graph when the operator stages the pack.
+func InspectMod(data []byte, name string) (Mod, error) {
+	if len(data) > MaxUpload || !ValidUpload(name+".tmod") {
+		return Mod{}, badMod
+	}
+	mod, _, err := parseMod(data, name)
+	return mod, err
 }
 
 func parseMod(data []byte, name string) (Mod, []dependency, error) {

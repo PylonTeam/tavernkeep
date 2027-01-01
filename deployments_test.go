@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"resin/tavernkeep/internal/gamehost"
+	"resin/tavernkeep/internal/packs"
 )
 
 type testDeploymentHost struct {
@@ -38,6 +39,34 @@ func (h *testDeploymentHost) Deploy(ctx context.Context, mode, actor, contentTyp
 		mode = "adventure"
 	}
 	return gamehost.Deployment{Mode: mode, Revision: "r", Servers: []gamehost.ServerPack{{ID: "adventure-1"}, {ID: "adventure-2"}}}, 200, nil
+}
+
+func TestDeploymentCommitHistory(t *testing.T) {
+	f := newWebAuthFixture(t)
+	first, second := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	if _, err := f.db.Exec("INSERT INTO mod_builds VALUES ('h1', ?), ('h2', ?), ('bad', 'not a commit')", first, second); err != nil {
+		t.Fatal(err)
+	}
+	mod := func(hash string) packs.Mod {
+		return packs.Mod{Name: "Pylon", Version: "1.0", Hash: hash}
+	}
+	view := gamehost.Deployment{
+		Active: packs.Manifest{Mods: []packs.Mod{mod("h1")}},
+		Staged: &packs.Manifest{Disabled: []packs.Mod{mod("h2")}},
+		Releases: []gamehost.Release{
+			{Number: 3, Pack: packs.Manifest{Mods: []packs.Mod{mod("h1")}}},
+			{Number: 2, Pack: packs.Manifest{Mods: []packs.Mod{mod("upload")}}},
+			{Number: 1, Pack: packs.Manifest{Disabled: []packs.Mod{mod("bad")}}},
+		},
+	}
+	if err := f.auth.deploymentCommits(t.Context(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Active.Mods[0].Commit != first || view.Staged.Disabled[0].Commit != second ||
+		view.Releases[0].Pack.Mods[0].Commit != first || view.Releases[1].Pack.Mods[0].Commit != "" ||
+		view.Releases[2].Pack.Disabled[0].Commit != "" {
+		t.Fatalf("unexpected source labels: %+v", view)
+	}
 }
 
 func TestDeploymentAccess(t *testing.T) {
@@ -70,7 +99,7 @@ func TestDeploymentAccess(t *testing.T) {
 		call(403, "GET", webOrigin, cookie)
 		call(403, "POST", webOrigin, cookie)
 	}
-	if view := call(200, "GET", webOrigin, admin); view.CanDeploy || len(view.Servers[0].Running) != 1 || len(view.Servers[1].Running) != 0 {
+	if view := call(200, "GET", webOrigin, admin); !view.BuildOnly || view.CanDeploy || len(view.Servers[0].Running) != 1 || len(view.Servers[1].Running) != 0 {
 		t.Fatal(view)
 	}
 	call(403, "POST", webOrigin, admin)

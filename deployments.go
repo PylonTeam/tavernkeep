@@ -3,6 +3,7 @@ package main
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"io"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"resin/tavernkeep/internal/gamehost"
+	"resin/tavernkeep/internal/modbuild"
 	"resin/tavernkeep/internal/packs"
 )
 
@@ -94,6 +96,74 @@ func (b *serverBrowser) runningVersions(view *gamehost.Deployment) {
 	}
 }
 
+// A release can contain the same version of a mod built from different
+// commits. Only label a file if its exact tModLoader hash is known.
+func (a *webAuth) deploymentCommits(ctx context.Context, view *gamehost.Deployment) error {
+	byHash := make(map[string][]*packs.Mod)
+	add := func(pack *packs.Manifest) {
+		if pack == nil {
+			return
+		}
+		for _, mods := range [][]packs.Mod{pack.Mods, pack.Disabled} {
+			for i := range mods {
+				m := &mods[i]
+				m.Commit = ""
+				byHash[m.Hash] = append(byHash[m.Hash], m)
+			}
+		}
+	}
+	add(&view.Active)
+	add(view.Staged)
+	for i := range view.Releases {
+		add(&view.Releases[i].Pack)
+	}
+	if len(byHash) == 0 {
+		return nil
+	}
+	hashes := make([]string, 0, len(byHash))
+	for hash := range byHash {
+		hashes = append(hashes, hash)
+	}
+	// One bounded lookup for the whole page, even with 20 full manifests.
+	data, err := json.Marshal(hashes)
+	if err != nil {
+		return err
+	}
+	rows, err := a.db.QueryContext(ctx, "SELECT hash, commit_id FROM mod_builds WHERE hash IN (SELECT value FROM json_each(?))", string(data))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var hash, sha string
+		if err := rows.Scan(&hash, &sha); err != nil {
+			return err
+		}
+		if modbuild.ValidCommit(sha) {
+			for _, m := range byHash[hash] {
+				m.Commit = sha
+			}
+		}
+	}
+	return rows.Err()
+}
+
+func (a *webAuth) enrichDeployment(c *gin.Context, view *gamehost.Deployment, servers *serverBrowser, trusted bool) {
+	view.CanDeploy = trusted
+	// Older APIs immediately deploy a successful build. The website only
+	// offers standalone builds when this API explicitly supports them.
+	view.BuildOnly = true
+	if servers != nil {
+		servers.runningVersions(view)
+	}
+	if err := a.deploymentCommits(c.Request.Context(), view); err != nil {
+		log.Printf("read mod build commits: %v", err)
+	}
+	if err := a.history(c.Request.Context(), view); err != nil {
+		log.Printf("read admin events: %v", err)
+	}
+}
+
 func registerDeployments(admin *gin.RouterGroup, auth *webAuth, host hostClient, servers *serverBrowser, deployers string) {
 	client, ok := host.(deploymentClient)
 	endpoint := func(c *gin.Context) {
@@ -126,13 +196,7 @@ func registerDeployments(admin *gin.RouterGroup, auth *webAuth, host hostClient,
 			c.JSON(code, gin.H{"error": err.Error()})
 			return
 		}
-		view.CanDeploy = trusted
-		if servers != nil {
-			servers.runningVersions(&view)
-		}
-		if err = auth.history(c.Request.Context(), &view); err != nil {
-			log.Printf("read admin events: %v", err)
-		}
+		auth.enrichDeployment(c, &view, servers, trusted)
 		c.JSON(http.StatusOK, view)
 	}
 	admin.GET("/deployments", endpoint)

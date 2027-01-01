@@ -80,6 +80,8 @@ func TestRoutes(t *testing.T) {
 		"POST /admin/deployments":           {403, "private", false},
 		"GET /admin/mod-builds":             {403, "private", false},
 		"POST /admin/mod-builds":            {403, "private", false},
+		"POST /admin/mod-builds/stage":      {403, "private", false},
+		"POST /admin/mod-builds/discard":    {403, "private", false},
 		"GET /admin/mod-builds/branches":    {403, "private", false},
 		"GET /admin/mod-builds/commits":     {403, "private", false},
 
