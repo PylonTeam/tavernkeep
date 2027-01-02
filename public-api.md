@@ -490,8 +490,9 @@ An example response from a population-only server looks like this.
 - Only a detail read may include `match.players`, a filtered scoreboard.
   Occupancy is independent of its length. Players have `name`, `team`,
   `kills`, `deaths`, `assists` and optional verified decimal `steamId`
-  and `avatarUrl`. Show statistics only during play and results. The
-  scoreboard does not expose authoritative team points or kit contents.
+  and `avatarUrl`. Show statistics only during play and results. Read
+  Adventure points and Duels team totals from the live map feed when
+  available. The filtered roster cannot reproduce these totals.
 
 The public list and detail keep the latest status, population, mods and world
 name. Match details, rosters, scores and timers use a snapshot at least
@@ -597,6 +598,20 @@ An `event: denied` closes the stream when the session loses admin access.
 Each player may have a server-verified `steamId` string for portraits and
 camera tracking. Treat missing or null IDs as unknown. On older feeds,
 only use a name if it identifies one player unambiguously.
+
+During play, the optional `adventureHud` field carries a `teamPoints` array
+of `{team, points, bosses}` entries for active teams. Points can be negative.
+When available, `bossOrder` lists the configured boss NPC IDs in display
+order for the current world. Each team's `bosses` lists its completed
+encounters by those same IDs. A boss can count for more than one team.
+`modBosses` maps runtime IDs to stable mod names such as
+`PvPAdventure/AdventureSantaNPC`. Older feeds can omit boss data. Hide the
+boss grid if the data is missing and keep displaying the points and timer.
+`lockBoss` is 113 for Wall of Flesh, 262 for Plantera or 0 without a target.
+Only display a boss lock during `lock_timer`. During overtime, display
+`overtimeSeconds` as a negative clock. Team Duels supplies `duelsHud`
+with `redKills` and `blueKills`. Both HUD objects can be null or absent.
+They follow the same spectator delay as the rest of the map feed.
 
 Positions are in tiles. Marker kinds are `spawn`, `bed`, `portal`, `death`,
 `pylon`, `town` and `boss`. `type` is the pylon type or the index of the town
