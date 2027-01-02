@@ -81,6 +81,38 @@ func TestStartupLogAcrossPollsAndRestart(t *testing.T) {
 	check(restarted, "listening")
 }
 
+func TestStartupLogSystemdRetry(t *testing.T) {
+	h, server := fixture(t)
+	slot := h.servers[server.ID]
+	unit := stub(h)
+	require(t, h, server.request("start", waitFor(t, h, server, "stopped")))
+	first := runnerClock{Invocation: "1", Times: make(map[string]int64)}
+	first.record(slot, "content", "Configuring Atlas v1.2")
+	first.record(slot, "world", "Loading world data 82%")
+	before := waitFor(t, h, server, "running")
+	if len(operationStep(t, before.Operation, "world").Log) != 1 {
+		t.Fatal("missing initial launch")
+	}
+	unit.state = unitStatus{state: "starting"}
+	waitFor(t, h, server, "starting")
+	unit.state = unitStatus{state: "running", invocation: "2"}
+	retry := waitFor(t, h, server, "running")
+	if retry.Operation.ID != before.Operation.ID || operationStep(t, retry.Operation, "service").State != "running" ||
+		len(operationStep(t, retry.Operation, "world").Log) != 0 {
+		t.Fatal("retry retained the first runner's progress", retry.Operation)
+	}
+	second := runnerClock{Invocation: "2", Times: make(map[string]int64)}
+	second.record(slot, "mods", "Sandboxing Pylon v1.2")
+	second.mark(slot, "ready")
+	done := waitFor(t, h, server, "running")
+	mods := operationStep(t, done.Operation, "mods")
+	if done.Operation.State != "complete" || mods.StartedAt != second.Times["mods"] || mods.EndedAt != second.Times["ready"] ||
+		len(mods.Log) != 2 || mods.Log[0].Text != "Sandboxing Pylon v1.2" || operationStep(t, done.Operation, "world").State != "skipped" ||
+		len(operationStep(t, done.Operation, "content").Log) != 0 {
+		t.Fatal("combined automatic retry with failed launch", done.Operation)
+	}
+}
+
 func TestStartupLogValidationAndLimits(t *testing.T) {
 	h, server := fixture(t)
 	slot := h.servers[server.ID]

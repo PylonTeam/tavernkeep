@@ -24,6 +24,7 @@ type Operation struct {
 	Steps      []OperationStep `json:"steps"`
 	active     int
 	cancelling bool
+	runner     string
 }
 
 type OperationStep struct {
@@ -189,8 +190,23 @@ func (s *instance) observeStop(verify bool) {
 // even if several stages passed before the browser opened the Host panel.
 func (s *instance) observeStartup(invocation string) {
 	op := s.operation
-	if !op.running() || (op.Kind != "start" && op.Kind != "restart") {
+	if !op.running() || op.cancelling || (op.Kind != "start" && op.Kind != "restart") {
 		return
+	}
+	// systemd may retry a failed launch without a new controller request.
+	// Keep the request and a manual restart's shutdown, but replay only
+	// the replacement runner's stages. Its ID can be blank between tries.
+	if invocation != "" {
+		if op.runner != "" && op.runner != invocation {
+			op.active = slices.IndexFunc(op.Steps, func(step OperationStep) bool { return step.ID == "service" })
+			service := &op.Steps[op.active]
+			service.State, service.EndedAt, service.Estimated = "running", 0, false
+			for i := op.active + 1; i < len(op.Steps); i++ {
+				step := &op.Steps[i]
+				*step = OperationStep{ID: step.ID, Label: step.Label, State: "pending"}
+			}
+		}
+		op.runner = invocation
 	}
 	events, logs := s.runnerSnapshot(invocation)
 	for _, id := range startupOrder {
