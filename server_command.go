@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"math"
-	"net"
 	"net/http"
 	"regexp"
 	"strings"
@@ -128,7 +127,7 @@ func playerAction(action, payload string) (steamID string, write, ok bool) {
 	return steamID, action != "player.abilities.read", ok
 }
 
-func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth) {
+func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth, host *communityHost) {
 	byID := make(map[string]*serverCommands)
 	for _, s := range communityServers {
 		mode, ok := gamehost.LookupMode(s.Mode)
@@ -191,9 +190,8 @@ func registerServerCommands(r *gin.Engine, admin *gin.RouterGroup, auth *webAuth
 	worker := r.Group("/official/command", privateHeaders, officialAuthHandler, func(c *gin.Context) {
 		// Only the community host runs these servers. A third-party official
 		// key alone must not receive inventory or game commands.
-		ip := c.ClientIP()
 		ch := byID[serverIDByPort[c.Query("port")]]
-		if ch == nil || (ip != publicGameHost && ip != publicGameHostV6 && !net.ParseIP(ip).IsLoopback()) {
+		if ch == nil || !host.allowsWorker(c.ClientIP()) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}

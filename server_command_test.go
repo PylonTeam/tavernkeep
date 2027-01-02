@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -59,7 +60,11 @@ func TestCommandConfirmation(t *testing.T) {
 
 func TestServerCommandBridge(t *testing.T) {
 	f := newServerLogFixture(t)
-	registerServerCommands(f.router, f.adminRoutes, f.auth)
+	const testHostV4, testHostV6 = "192.0.2.2", "2001:db8::2"
+	host := &communityHost{lookup: func(context.Context) []netip.Addr {
+		return []netip.Addr{netip.MustParseAddr(testHostV4), netip.MustParseAddr(testHostV6)}
+	}}
+	registerServerCommands(f.router, f.adminRoutes, f.auth, host)
 	player := f.signIn(t, webPlayerID)
 
 	send := func(id, action, payload, origin string, cookie *http.Cookie) *httptest.ResponseRecorder {
@@ -110,13 +115,13 @@ func TestServerCommandBridge(t *testing.T) {
 	check(send("7777", "game.read", "{}", webOrigin, f.admin), 400)
 	check(send("adventure-1", "inventory.edit", "[]", webOrigin, f.admin), 400)
 	check(send("adventure-1", "message.send", strings.Repeat("x", 17000), webOrigin, f.admin), 400)
-	check(worker("", "7777", "bad", publicGameHost, ""), 401)
-	check(worker("", "7777", "bad", publicGameHostV6, ""), 401)
-	check(worker("", "7777", testLogKey, "2a01:4f8:13b:2cdc::3", ""), 403)
-	check(worker("", "9999", testLogKey, publicGameHostV6, ""), 403)
+	check(worker("", "7777", "bad", testHostV4, ""), 401)
+	check(worker("", "7777", "bad", testHostV6, ""), 401)
+	check(worker("", "7777", testLogKey, "2001:db8::3", ""), 403)
+	check(worker("", "9999", testLogKey, testHostV6, ""), 403)
 	check(worker("", "7777", testLogKey, "192.0.2.1", ""), 403)
-	check(worker("", "9999", testLogKey, publicGameHost, ""), 403)
-	check(worker("/result", "07777", testLogKey, publicGameHost, "{}"), 403)
+	check(worker("", "9999", testLogKey, testHostV4, ""), 403)
+	check(worker("/result", "07777", testLogKey, testHostV4, "{}"), 403)
 
 	request := func(action, payload string) chan *httptest.ResponseRecorder {
 		out := make(chan *httptest.ResponseRecorder, 1)
@@ -134,20 +139,20 @@ func TestServerCommandBridge(t *testing.T) {
 	}
 	const control = `{"event":"pvpa"}`
 	game := request("game.control", control)
-	id := poll("game.control", control, publicGameHost)
-	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+id+`","data":{}}`), 204)
+	id := poll("game.control", control, testHostV4)
+	check(worker("/result", "7777", testLogKey, testHostV4, `{"id":"`+id+`","data":{}}`), 204)
 	check(<-game, 200)
 
 	for _, action := range []string{"player.admin.grant", "player.admin.revoke"} {
 		change := request(action, adminPlayer)
-		commandID := poll(action, adminPlayer, publicGameHost)
+		commandID := poll(action, adminPlayer, testHostV4)
 		reply := `{"id":"` + commandID + `","data":{"admin":{"auto":false,"world":true}}}`
 		want := 200
 		if action == "player.admin.revoke" {
 			reply = `{"id":"` + commandID + `","error":"Player disconnected."}`
 			want = 409
 		}
-		check(worker("/result", "7777", testLogKey, publicGameHost, reply), 204)
+		check(worker("/result", "7777", testLogKey, testHostV4, reply), 204)
 		check(<-change, want)
 	}
 	var changes string
@@ -173,8 +178,8 @@ func TestServerCommandBridge(t *testing.T) {
 		check(send("adventure-1", tc.action, tc.body, webOrigin, player), 403)
 		check(send("adventure-1", tc.action, tc.body, "https://example.net", f.admin), 403)
 		change := request(tc.action, tc.body)
-		key := poll(tc.action, tc.body, publicGameHost)
-		check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+key+`","data":{}}`), 204)
+		key := poll(tc.action, tc.body, testHostV4)
+		check(worker("/result", "7777", testLogKey, testHostV4, `{"id":"`+key+`","data":{}}`), 204)
 		check(<-change, 200)
 	}
 	for _, tc := range []struct{ action, body string }{
@@ -198,22 +203,22 @@ func TestServerCommandBridge(t *testing.T) {
 	}
 	const slot = prefix + `"slot":4,"expected":null,"type":1,"stack":1,"prefix":0,"loadout":0}`
 	browser := request("inventory.edit", slot)
-	id = poll("inventory.edit", slot, publicGameHost)
+	id = poll("inventory.edit", slot, testHostV4)
 	// A simultaneous browser refresh must not cause the pending edit to be lost.
 	refresh := request("game.read", "{}")
 	reply := `{"id":"` + id + `","data":{"slots":[]}}`
-	check(worker("/result", "7777", "other-test-key", publicGameHost, reply), 403)
-	check(worker("/result", "7778", testLogKey, publicGameHost, reply), 409)
-	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"wrong","data":{}}`), 409)
-	check(worker("/result", "7777", testLogKey, publicGameHost, reply), 204)
-	check(worker("/result", "7777", testLogKey, publicGameHost, reply), 409)
+	check(worker("/result", "7777", "other-test-key", testHostV4, reply), 403)
+	check(worker("/result", "7778", testLogKey, testHostV4, reply), 409)
+	check(worker("/result", "7777", testLogKey, testHostV4, `{"id":"wrong","data":{}}`), 409)
+	check(worker("/result", "7777", testLogKey, testHostV4, reply), 204)
+	check(worker("/result", "7777", testLogKey, testHostV4, reply), 409)
 	got := <-browser
 	check(got, 200)
 	if got.Body.String() != `{"slots":[]}` {
 		t.Fatal(got.Body.String())
 	}
-	id = poll("game.read", "{}", publicGameHostV6)
-	check(worker("/result", "7777", testLogKey, publicGameHostV6, `{"id":"`+id+`","error":"Game unavailable."}`), 204)
+	id = poll("game.read", "{}", testHostV6)
+	check(worker("/result", "7777", testLogKey, testHostV6, `{"id":"`+id+`","error":"Game unavailable."}`), 204)
 	got = <-refresh
 	check(got, 409)
 	if !strings.Contains(got.Body.String(), "Game unavailable.") {
@@ -227,10 +232,10 @@ func TestServerCommandBridge(t *testing.T) {
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	canceled := make(chan *httptest.ResponseRecorder, 1)
 	go func() { canceled <- f.send(req, f.admin, webOrigin) }()
-	id = poll("inventory.edit", slot, publicGameHost)
+	id = poll("inventory.edit", slot, testHostV4)
 	cancel()
 	check(<-canceled, 499)
-	check(worker("/result", "7777", testLogKey, publicGameHost, `{"id":"`+id+`","data":{}}`), 409)
+	check(worker("/result", "7777", testLogKey, testHostV4, `{"id":"`+id+`","data":{}}`), 409)
 
 	// No worker: discard, and never apply the write when a new one connects.
 	check(send("adventure-1", "message.send", "{}", webOrigin, f.admin), 503)
@@ -247,7 +252,7 @@ func TestServerCommandBridge(t *testing.T) {
 	}
 	// Let the worker complete its poll. A short request deadline can
 	// cancel the official key lookup before the worker reaches the inbox.
-	empty := worker("", "7777", testLogKey, publicGameHost, "")
+	empty := worker("", "7777", testLogKey, testHostV4, "")
 	check(empty, http.StatusNoContent)
 	if empty.Body.Len() != 0 {
 		t.Fatalf("expired command delivered: %s", empty.Body)

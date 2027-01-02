@@ -185,7 +185,7 @@ func TestManageActivityTimedOutGrant(t *testing.T) {
 	const action = "player.admin.grant"
 	const target = "adventure-1/" + webPlayerID
 	synctest.Test(t, func(t *testing.T) {
-		registerServerCommands(f.router, f.adminRoutes, f.auth)
+		registerServerCommands(f.router, f.adminRoutes, f.auth, &communityHost{lookup: localGameAddresses})
 		form := url.Values{
 			"id": {"adventure-1"}, "action": {action},
 			"payload": {`{"steamId":"` + webPlayerID + `","connection":"0123456789ABCDEF0123456789ABCDEF"}`},

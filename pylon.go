@@ -16,6 +16,7 @@ func registerPylonRoutes(ctx context.Context, r *gin.Engine, servers *serverBrow
 	r.GET("/portraits/:v", corsPublic, requireVersionHandler, portraitsHandler)
 	r.GET("/steam-profile/v1", corsPublic, steamProfileHandler)
 	r.GET("/servers/:v", corsPublic, requireVersionHandler, servers.delayed)
+	r.GET("/servers/:v/addresses", corsPublic, requireVersionHandler, servers.host.serve)
 	r.GET("/admin/servers/:v", web.requireAdmin, requireVersionHandler, servers.handle)
 	servers.population.register(r, web)
 	registerLive(r, web)
@@ -26,7 +27,7 @@ func registerPylonRoutes(ctx context.Context, r *gin.Engine, servers *serverBrow
 
 	admin := web.privateAdmin(r)
 	registerPrivateMatchReads(admin)
-	registerServerCommands(r, admin, web)
+	registerServerCommands(r, admin, web, &servers.host)
 
 	var host hostClient
 	if socket := os.Getenv("TAVERNKEEP_HOST_SOCKET"); socket != "" {

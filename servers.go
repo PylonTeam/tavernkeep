@@ -16,10 +16,9 @@ import (
 )
 
 const (
-	serverTTL        = 15 * time.Second
-	lastCountTTL     = 2 * time.Minute
-	publicGameHost   = "94.130.143.111"
-	publicGameHostV6 = "2a01:4f8:13b:2cdc::2"
+	serverTTL      = 15 * time.Second
+	lastCountTTL   = 2 * time.Minute
+	publicGameHost = "tpvpa.terraria.sh"
 )
 
 type communityServer struct {
@@ -91,6 +90,7 @@ type serverList struct {
 }
 
 type serverBrowser struct {
+	host       communityHost
 	version    string
 	avatars    *avatarCache
 	probe      func(context.Context, string, string) serverProbeResult
@@ -115,7 +115,7 @@ func newServerBrowser(version string, avatars *avatarCache) *serverBrowser {
 	if version == "" {
 		version = "tModLoader v2026.10.3.1!2026.10.3"
 	}
-	return &serverBrowser{version: version, avatars: avatars, probe: probeServer}
+	return &serverBrowser{host: communityHost{lookup: localGameAddresses}, version: version, avatars: avatars, probe: probeServer}
 }
 
 func (b *serverBrowser) handle(c *gin.Context) {

@@ -438,6 +438,12 @@ public query `GET /match/v1?diagnosticsFor=` returns 410.
 
 ## Community servers
 
+`GET /servers/v1/addresses` returns the public IPs of the community game host,
+for example `{"host":"tpvpa.terraria.sh","addresses":["192.0.2.2"]}`.
+Pylon checks the connected socket against this HTTPS response and its built-in
+port list before sending a Steam ticket. The API returns 503 if no public DNS
+record matches a local interface.
+
 `GET /servers/v1` returns the eight configured instances in `servers`.
 `onlineServers` counts online and full servers. `countedServers` counts
 fresh numeric replies. `onlinePlayers` is the sum of those replies only.
@@ -453,7 +459,7 @@ An example response from a population-only server looks like this.
 ```json
 {
   "id": "duels-1", "name": "Duels", "mode": "duels",
-  "host": "94.130.143.111", "port": 7791, "state": "online",
+  "host": "tpvpa.terraria.sh", "port": 7791, "state": "online",
   "players": 5, "capacity": 16, "stale": false,
   "checkedAt": "2026-12-27T12:13:50Z",
   "lastSuccessAt": "2026-12-27T12:13:50Z",

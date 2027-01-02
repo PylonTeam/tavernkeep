@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"net/http/httptest"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,9 @@ func TestRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	servers := &serverBrowser{population: history, rows: []serverRow{}, expires: time.Now().Add(time.Hour)}
+	servers.host.lookup = func(context.Context) []netip.Addr {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.2")}
+	}
 	router := newRouter(t.Context(), servers, func(c *gin.Context) {
 		c.Header("X-Test-Game", "true")
 	})
@@ -53,6 +58,7 @@ func TestRoutes(t *testing.T) {
 		"GET /portraits/:v":             {400, "public", false},
 		"GET /steam-profile/v1":         {400, "public", false},
 		"GET /servers/:v":               {200, "public", false},
+		"GET /servers/:v/addresses":     {200, "public", false},
 		"GET /population/:v":            {400, "public", false},
 		"GET /live/v1":                  {404, "public", false},
 		"GET /live/v1/world":            {404, "public", false},
