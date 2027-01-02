@@ -7,7 +7,9 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"resin/tavernkeep/internal/worldgen"
@@ -69,6 +71,24 @@ func withWorld(cfg Config, id string, use func(*instance, string) error) error {
 	return use(s, file)
 }
 
+// Recognize only the direct or env-wrapped tML command. Never display
+// executable paths, environment variables, credentials or other arguments.
+func launchDescription(launch worldgen.Host) string {
+	exe, args := launch.Executable, launch.Args
+	if filepath.Base(exe) == "env" {
+		for len(args) > 0 && strings.Contains(args[0], "=") {
+			args = args[1:]
+		}
+		if len(args) > 0 {
+			exe, args = args[0], args[1:]
+		}
+	}
+	if filepath.Base(exe) == "dotnet" && len(args) > 0 && filepath.Base(args[0]) == "tModLoader.dll" {
+		return dotnetLaunch
+	}
+	return startupMessages["launching"]
+}
+
 func (s *instance) runGame(ctx context.Context, packRoot, file string) (result error) {
 	if file == "" {
 		return errors.New("select an available world before starting")
@@ -86,10 +106,15 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) (result e
 		}
 	}()
 	ready := make(chan struct{}, 1)
+	launch := s.config.Launch
 	output := &startupOutput{report: func(step startupStep) {
 		if id != "" {
 			// Progress is advisory. It must never prevent starting or saving.
-			clock.mark(s, step.stage)
+			text := step.logText()
+			if step.stage == "launching" {
+				text = launchDescription(launch)
+			}
+			clock.record(s, step.stage, text)
 			_ = s.store(progressFile, id+" "+step.marker())
 			if step.stage == "ready" {
 				ready <- struct{}{}
@@ -100,8 +125,8 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) (result e
 	if err := installAssigned(packRoot, s.config, file); err != nil {
 		return fmt.Errorf("prepare assigned game files: %w", err)
 	}
+	clock.record(s, "preparing", filesReady)
 
-	launch := s.config.Launch
 	args := append([]string{}, launch.Args...)
 	args = append(args, "-server", "-port", strconv.Itoa(s.config.Port), "-world", file)
 	// CommandContext would kill tML on SIGTERM, skipping the world save.
@@ -109,7 +134,6 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) (result e
 	cmd.Dir = launch.Dir
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if id != "" {
-		output.set("launching", "")
 		cmd.Stdout = io.MultiWriter(os.Stdout, output)
 		cmd.WaitDelay = 2 * time.Second // a descendant may inherit stdout
 	}
@@ -120,6 +144,7 @@ func (s *instance) runGame(ctx context.Context, packRoot, file string) (result e
 	if err != nil {
 		return err
 	}
+	output.set("launching", "")
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", s.config.ID, err)
 	}

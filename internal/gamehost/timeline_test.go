@@ -6,8 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -81,7 +81,7 @@ func TestOperationReloadRestartAndStop(t *testing.T) {
 	now := waitFor(t, h, server, "running")
 	reload := waitFor(t, h, server, "running")
 	if now.Operation.ID != launched.Operation.ID || now.Operation.ID != reload.Operation.ID || now.Revision != reload.Revision ||
-		!slices.Equal(now.Operation.Steps, reload.Operation.Steps) || operationStep(t, now.Operation, "world").State != "running" ||
+		!reflect.DeepEqual(now.Operation.Steps, reload.Operation.Steps) || operationStep(t, now.Operation, "world").State != "running" ||
 		operationStep(t, now.Operation, "launching").EndedAt != times["world"] || operationStep(t, now.Operation, "mods").StartedAt != 0 {
 		t.Fatalf("lost launch history on refresh: %+v", now.Operation)
 	}
@@ -207,19 +207,27 @@ func TestOperationStartupFailure(t *testing.T) {
 	if refused.Operation.State != "failed" || refused.Problem == "" || strings.Contains(refused.Problem, "private") {
 		t.Fatalf("unexpected service failure: %+v", refused)
 	}
+	if lines := operationStep(t, refused.Operation, "service").Log; len(lines) != 2 ||
+		lines[0].Text != "systemctl start" || lines[1].Text != "Could not start the game service" {
+		t.Fatalf("unsafe or missing service failure: %+v", lines)
+	}
 	h.unit = unit.command
 	require(t, h, s.request("start", refused))
 	waitFor(t, h, s, "running")
 	slot := h.servers[s.ID]
 	clock := runnerClock{Invocation: "1", Times: make(map[string]int64)}
 	clock.mark(slot, "preparing")
-	clock.mark(slot, "mods")
+	clock.record(slot, "mods", "Sandboxing Atlas v1.2")
 	clock.mark(slot, "failed")
 	unit.state = unitStatus{state: "crashed"}
 	failure := waitFor(t, h, s, "crashed")
 	if failure.Operation.ID == refused.Operation.ID || failure.Operation.State != "failed" ||
 		operationStep(t, failure.Operation, "mods").State != "failed" || failure.Operation.EndedAt != clock.Times["failed"] {
 		t.Fatalf("lost failure after systemd cleared InvocationID: %+v", failure.Operation)
+	}
+	if lines := operationStep(t, failure.Operation, "mods").Log; len(lines) != 2 ||
+		lines[0].Text != "Sandboxing Atlas v1.2" || lines[1].At != clock.Times["failed"] {
+		t.Fatalf("lost last progress line or failure time: %+v", lines)
 	}
 }
 

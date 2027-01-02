@@ -503,8 +503,11 @@ func (s *instance) start(list []World) error {
 		if !s.operation.running() || s.operation.Kind != "restart" {
 			s.operation = newOperation("start", nowMS())
 		}
+		s.operation.log(nowMS(), "systemctl start")
 		if _, err := s.host.unit(s.host.ctx, s.config.ID, "start"); err != nil {
-			s.operation.finish("failed", nowMS())
+			at := nowMS()
+			s.operation.log(at, "Could not start the game service")
+			s.operation.finish("failed", at)
 			log.Printf("%s: %v", s.config.ID, err)
 			s.problem = "Could not start the game service. Check its journal and start limit."
 			return errors.New(s.problem)
@@ -580,7 +583,9 @@ func (s *instance) requestStop(restart bool) {
 		s.operation.advance("service", nowMS())
 		list, err := worlds(s.config.WorldDir)
 		if err != nil || !s.portFree() {
-			s.operation.finish("failed", nowMS())
+			at := nowMS()
+			s.operation.log(at, "World directory or game port unavailable")
+			s.operation.finish("failed", at)
 			s.problem = "Restart blocked. Check the world directory and game port."
 		} else if err := s.start(list); err != nil {
 			s.operation.finish("failed", nowMS())

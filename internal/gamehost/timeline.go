@@ -27,12 +27,24 @@ type Operation struct {
 }
 
 type OperationStep struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	State     string `json:"state"`
-	StartedAt int64  `json:"startedAt,omitempty"`
-	EndedAt   int64  `json:"endedAt,omitempty"`
-	Estimated bool   `json:"estimated,omitempty"`
+	ID        string    `json:"id"`
+	Label     string    `json:"label"`
+	State     string    `json:"state"`
+	StartedAt int64     `json:"startedAt,omitempty"`
+	EndedAt   int64     `json:"endedAt,omitempty"`
+	Estimated bool      `json:"estimated,omitempty"`
+	Log       []StepLog `json:"log,omitempty"`
+}
+
+// StepLog only contains allowlisted events. At is the observation time in Unix milliseconds.
+type StepLog struct {
+	At   int64  `json:"at"`
+	Text string `json:"text"`
+}
+
+func (op *Operation) log(at int64, text string) {
+	step := &op.Steps[op.active]
+	step.Log = append(step.Log, StepLog{At: max(at, step.StartedAt), Text: text})
 }
 
 func nowMS() int64 { return time.Now().UnixMilli() }
@@ -43,6 +55,9 @@ func (op *Operation) snapshot() *Operation {
 	}
 	result := *op
 	result.Steps = slices.Clone(op.Steps)
+	for i := range result.Steps {
+		result.Steps[i].Log = slices.Clone(result.Steps[i].Log)
+	}
 	result.ServerNow = max(nowMS(), op.EndedAt, op.Steps[op.active].StartedAt)
 	return &result
 }
@@ -177,14 +192,20 @@ func (s *instance) observeStartup(invocation string) {
 	if !op.running() || (op.Kind != "start" && op.Kind != "restart") {
 		return
 	}
-	events := s.runnerTimes(invocation)
+	events, logs := s.runnerSnapshot(invocation)
 	for _, id := range startupOrder {
 		if at := events[id]; at >= op.StartedAt {
 			if id == "ready" {
+				op.log(at, "Server started")
 				op.finish("complete", at)
 				return
 			}
 			op.advance(id, at)
+			// A snapshot includes the entire stage, even when it spanned
+			// several polls. Never append a previously observed line twice.
+			if step := &op.Steps[op.active]; step.ID == id && len(logs[id]) > 0 {
+				step.Log = logs[id]
+			}
 		}
 	}
 	if IsStopped(s.state) {
@@ -192,6 +213,7 @@ func (s *instance) observeStartup(invocation string) {
 		if at < op.StartedAt {
 			at = nowMS()
 		}
+		op.log(at, "Game service stopped before startup completed")
 		op.finish("failed", at)
 	} else if s.state == "running" {
 		// Older wrappers only publish the current stage. Mark observations
@@ -199,10 +221,13 @@ func (s *instance) observeStartup(invocation string) {
 		step := s.startupMarker()
 		if at := s.consoleReadyAt(); at != 0 {
 			op.Steps[op.active].Estimated = true
+			op.log(at, "Game console ready")
 			op.finish("complete", at)
 		} else if step.stage == "ready" {
 			op.Steps[op.active].Estimated = true
-			op.finish("complete", nowMS())
+			at := nowMS()
+			op.log(at, "Server started")
+			op.finish("complete", at)
 		} else if step.stage != "" && len(events) == 0 {
 			op.Steps[op.active].Estimated = true
 			op.advance(step.stage, nowMS())
